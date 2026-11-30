@@ -5,3 +5,27 @@
 .galleryPick{background:#f2f7f3;color:#236b43;border-color:#c4dfcc}
 .pickerHint{font-size:11px;color:#718394;line-height:1.5;margin:9px 2px 0}
 @media(max-width:360px){.pickButtons{grid-template-columns:1fr}.pickButton{min-height:66px}}
+
+.removeBtn{position:absolute;top:4px;right:4px;width:26px;height:26px;padding:0;border-radius:50%;background:#10243acc;color:#fff;font-size:12px;line-height:26px}
+.notice{margin-top:10px;font-size:12px;color:#8a5a00;background:#fff4dd;border-radius:9px;padding:9px 11px}
+.fileCount{margin:9px 2px 0}
+.plate{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:4px 0;font-size:12px}
+.plate dt{color:#748697}.plate dd{margin:0;font-weight:650;word-break:break-all}
+.historyMore{padding:8px 0}
+.pickButton{cursor:pointer;-webkit-tap-highlight-color:transparent}
+.pickButton:active{filter:brightness(.96)}
+button:focus-visible,.pickButton:focus-visible{outline:3px solid #2b86c5;outline-offset:2px}
+button{touch-action:manipulation}
+
+.guideLink{color:#176da5;padding:6px 2px;font-size:12px}
+.settings{margin-top:8px;font-size:12px;color:#36536b}
+.settings summary{cursor:pointer;padding:6px 2px;font-weight:700}
+.settings select,.settings input[type=text]{display:block;width:100%;font:inherit;padding:10px;margin:6px 0;border:1px solid #cbd9e4;border-radius:9px;background:#fff}
+.guideDialog{width:min(92vw,440px);border:0;border-radius:16px;padding:18px;box-shadow:0 10px 40px #0005}
+.guideDialog::backdrop{background:#0a1a2a99}
+.guideDialog h2{font-size:17px;margin:0 0 10px}
+.guideSvg{width:100%;height:auto;display:block;margin-bottom:8px}
+.guideDialog ol{padding-left:20px;margin:0;font-size:13px;line-height:1.7}
+.guideDialog li{margin:3px 0}
+.guideSkip{display:block;font-size:12px;color:#5c6e7d;margin:12px 0 0}
+.warnBadge{position:absolute;top:4px;left:4px;background:#b25e00;color:#fff;border-radius:7px;font-size:10px;padding:2px 6px}

@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#10243a">
+<meta name="color-scheme" content="light">
 <meta name="description" content="설비 사진 분류와 명판 OCR을 지원하는 무료 현장 분석 도구">
 <link rel="manifest" href="./manifest.json">
 <link rel="icon" href="./assets/icon.svg" type="image/svg+xml">
@@ -13,7 +14,7 @@
 <body>
 <header class="top">
   <div class="brand"><div class="logo">SF</div><div><b>설비 사진 분석기</b><small>SMART FACTORY EQUIPMENT AI</small></div></div>
-  <div class="build" id="buildTag">BUILD 0005</div>
+  <div class="build" id="buildTag">BUILD 0007</div>
 </header>
 <main>
   <section class="intro">
@@ -25,18 +26,32 @@
   <section class="panel">
     <h2>1. 설비 사진 선택</h2>
     <div class="pickButtons">
-      <label class="pickButton cameraPick" for="cameraInput">📷 카메라로 촬영</label>
-      <label class="pickButton galleryPick" for="galleryInput">🖼️ 갤러리에서 사진 선택</label>
+      <button type="button" id="cameraBtn" class="pickButton cameraPick">📷 카메라로 촬영</button>
+      <label class="pickButton galleryPick" for="galleryInput" role="button">🖼️ 갤러리에서 사진 선택</label>
     </div>
     <input id="cameraInput" type="file" accept="image/*" capture="environment" hidden>
     <input id="galleryInput" type="file" accept="image/*" multiple hidden>
+    <div id="notice" class="notice" role="status" hidden></div>
     <p class="pickerHint">갤러리 버튼을 누르면 사진 앱 또는 파일 선택 화면이 열립니다. 여러 장 선택도 가능합니다.</p>
+    <button type="button" id="guideBtn" class="textButton guideLink">📋 명판 촬영 요령 보기</button>
+    <details class="settings">
+      <summary>분석 모델 설정</summary>
+      <label for="modelSelect">분석 모델</label>
+      <select id="modelSelect">
+        <option value="clip">설비 분류 · CLIP 제로샷 (권장, 최초 약 100MB)</option>
+        <option value="mobilenet">가벼운 일반 분류 · MobileNet</option>
+        <option value="custom">직접 입력 · Hugging Face 모델 ID</option>
+      </select>
+      <input id="customModel" type="text" placeholder="예: 계정명/모델명 (ONNX 이미지 분류)" autocapitalize="off" autocomplete="off" hidden>
+      <p class="muted">모델은 최초 1회 다운로드 후 기기에 저장됩니다. 직접 입력은 transformers.js용 ONNX 이미지 분류 모델만 가능합니다.</p>
+    </details>
+    <div id="fileCount" class="muted fileCount"></div>
     <div id="previewList" class="previewList"></div>
     <div class="actions">
       <button id="analyzeBtn" class="primary" disabled>사진 분석 시작</button>
       <button id="clearBtn" class="secondary">선택 초기화</button>
     </div>
-    <div id="progress" class="progress" hidden><div class="bar"><i id="progressBar"></i></div><p id="statusText">준비 중…</p></div>
+    <div id="progress" class="progress" hidden aria-live="polite"><div class="bar"><i id="progressBar"></i></div><p id="statusText">준비 중…</p></div>
   </section>
 
   <section class="panel">
@@ -57,11 +72,31 @@
       <li>이미지 분류 모델은 일반 사물 분류용입니다. 산업 설비 전용 AI가 아니므로 설비명은 후보로만 참고하세요.</li>
       <li>명판 OCR은 글자를 추출하는 기능이며, 모델명·전압·압력 등의 정확성은 원본 명판과 대조해야 합니다.</li>
       <li>설비의 최종 사양 및 정비 판단은 제조사 매뉴얼·도면·현장 담당자 확인이 필요합니다.</li>
+      <li>명판 추정 항목은 OCR 문자열에서 규칙으로 뽑은 값이라 오인식(0/O, 1/I 등)이 있을 수 있습니다.</li>
       <li>분석 기록은 현재 브라우저에 저장됩니다. 다른 기기와 자동 동기화되지 않습니다.</li>
     </ul>
   </section>
 </main>
-<footer>무료 정적 웹앱 · 로컬 기록 저장 · <span id="versionText">v1.0.3</span></footer>
+<footer>무료 정적 웹앱 · 로컬 기록 저장 · <span id="versionText">v1.2.0</span></footer>
+<dialog id="guideDialog" class="guideDialog">
+  <h2>명판 촬영 요령</h2>
+  <svg viewBox="0 0 220 110" class="guideSvg" role="img" aria-label="명판을 화면 가득 정면에서 촬영하는 예시">
+    <rect x="4" y="4" width="212" height="102" rx="10" fill="#eef3f7" stroke="#b9c9d6"/>
+    <rect x="40" y="22" width="140" height="66" rx="6" fill="#fff" stroke="#10243a" stroke-width="2"/>
+    <g stroke="#10243a" stroke-width="3" fill="none" stroke-linecap="round"><path d="M52 40h60M52 54h90M52 68h48"/></g>
+    <g stroke="#1b8a61" stroke-width="3" fill="none" stroke-linecap="round"><path d="M28 36V24h12M192 24h-12M28 76v12h12M192 88h-12M192 24v12M192 76v12"/></g>
+  </svg>
+  <ol>
+    <li><b>정면에서</b> 휴대폰을 명판과 평행하게 들고, 기울지 않게 찍어요.</li>
+    <li><b>화면의 60~80%</b>를 채우도록 가까이(약 10~20cm) 다가가세요.</li>
+    <li><b>빛 반사</b>가 보이면 플래시를 끄고 각도를 살짝 바꿔 보세요.</li>
+    <li>화면을 <b>탭해 초점</b>을 맞추고 손을 고정한 뒤 촬영하세요.</li>
+    <li>먼지·기름은 닦고, 어두우면 조명을 켜세요.</li>
+    <li>설비 <b>전체 사진</b>도 별도로 1장 찍어 두면 분류가 더 정확해져요.</li>
+  </ol>
+  <label class="guideSkip"><input type="checkbox" id="guideSkip"> 촬영 시 다시 보지 않기</label>
+  <div class="actions"><button type="button" id="guideClose" class="secondary">닫기</button><button type="button" id="guideStart" class="primary">촬영 시작</button></div>
+</dialog>
 <script type="module" src="./app.js"></script>
 </body>
 </html>
