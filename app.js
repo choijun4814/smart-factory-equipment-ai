@@ -1,9 +1,9 @@
 import { pipeline, env, AutoTokenizer, CLIPTextModelWithProjection, AutoProcessor, CLIPVisionModelWithProjection, RawImage } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2";
 import Tesseract from "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.esm.min.js";
 
-const BUILD = "0017";
-const VERSION = "1.11.0";
-const BUILD_STAMP = "2026-11-30 16:13 KST";
+const BUILD = "0020";
+const VERSION = "1.15.0";
+const BUILD_STAMP = "2026-11-30 17:37 KST";
 const MODEL_ID = "onnx-community/mobilenet_v2_0.35_96";
 const CLIP_MODEL_ID = "Xenova/clip-vit-base-patch32";
 const SETTINGS_KEY = "sfea_settings";
@@ -21,7 +21,7 @@ let busy = false;
 const qualityWarn = new Map();
 
 /* ---------- 설정 ---------- */
-const DEFAULTS = {model:"clip",customId:"",skipGuide:false,parts:true,focus:true};
+const DEFAULTS = {model:"clip",customId:"",skipGuide:false,parts:true,focus:true,assist:false};
 function loadSettings(){try{return {...DEFAULTS,...JSON.parse(localStorage.getItem(SETTINGS_KEY)||"{}")};}catch{return {...DEFAULTS};}}
 let settings = loadSettings();
 function setSetting(k,v){settings[k]=v;try{localStorage.setItem(SETTINGS_KEY,JSON.stringify(settings));}catch{}}
@@ -152,20 +152,30 @@ async function loadClassifier(){
       const vm=await CLIPVisionModelWithProjection.from_pretrained(CLIP_MODEL_ID,opt);
       const {text_embeds}=await tm(tok(ALL.map(l=>`a photo of ${l.en}.`),{padding:true,truncation:true}));
       const D=text_embeds.dims[1],T=normRows(text_embeds.data,ALL.length,D);
-      const fn=async url=>{
+      // 설비 전체와 세부 부위를 별도 후보군으로 비교해 후보 수로 인한 점수 희석을 줄인다.
+      const EQUIP_SET=new Set(EQUIP.map(l=>l.ko));
+      const EQUIP_IDX=ALL.map((l,i)=>EQUIP_SET.has(l.ko)?i:-1).filter(i=>i>=0);
+      const PART_IDX=ALL.map((l,i)=>(l.t==="p"||l.t==="w")?i:-1).filter(i=>i>=0);
+      const fn=async (url,scope="equipment")=>{
         const {image_embeds}=await vm(await proc(await RawImage.read(url)));
         const v=normRows(image_embeds.data,1,D);
-        const lg=ALL.map((_,i)=>{let sum=0;for(let k=0;k<D;k++)sum+=v[k]*T[i*D+k];return sum*100;});
-        const mx=Math.max(...lg),ex=lg.map(z=>Math.exp(z-mx)),tot=ex.reduce((p,q)=>p+q,0);
-        return ALL.map((l,i)=>({...meta(l),score:ex[i]/tot})).sort((p,q)=>q.score-p.score).slice(0,8);
+        const ids=scope==="parts"?PART_IDX:scope==="all"?ALL.map((_,i)=>i):EQUIP_IDX;
+        const rows=ids.map(i=>{let sum=0;for(let k=0;k<D;k++)sum+=v[k]*T[i*D+k];return {i,logit:sum*100};});
+        const mx=Math.max(...rows.map(x=>x.logit)),ex=rows.map(x=>Math.exp(x.logit-mx)),tot=ex.reduce((p,q)=>p+q,0);
+        return rows.map((r,j)=>({...meta(ALL[r.i]),score:ex[j]/tot})).sort((p,q)=>q.score-p.score).slice(0,8);
       };
       fn.fast=true;return fn;
     }catch(e){console.warn("CLIP 빠른 방식 실패, 파이프라인으로 대체",e);}
     const p=await pipeline("zero-shot-image-classification",CLIP_MODEL_ID,{progress_callback:progressCb});
-    const en=ALL.map(l=>l.en);
-    return async url=>(await p(url,en,{hypothesis_template:"a photo of {}."})).slice(0,8).map(x=>{
-      const l=ALL.find(q=>q.en===x.label);return l?{...meta(l),score:x.score}:{label:x.label,score:x.score};
-    });
+    const EQUIP_SET=new Set(EQUIP.map(l=>l.ko));
+    const fn=async (url,scope="equipment")=>{
+      const choices=scope==="parts"?ALL.filter(l=>l.t==="p"||l.t==="w"):scope==="all"?ALL:ALL.filter(l=>EQUIP_SET.has(l.ko));
+      const raw=await p(url,choices.map(l=>l.en),{hypothesis_template:"a photo of {}."});
+      return raw.slice(0,8).map(x=>{
+        const l=choices.find(q=>q.en===x.label);return l?{...meta(l),score:x.score}:{label:x.label,score:x.score};
+      });
+    };
+    fn.fast=true;return fn;
   }
   if(settings.model==="custom"){
     if(!/^[\w.-]+\/[\w.-]+$/.test(settings.customId)) throw new Error("모델 ID 형식 오류 (예: 계정명/모델명)");
@@ -176,6 +186,44 @@ async function loadClassifier(){
   return async url=>await p(url);
 }
 /* ---------- 부품 위치 검출 (OWL-ViT, 박스) ---------- */
+const ASSIST_DETR_ID="Xenova/detr-resnet-50";
+const ASSIST_CAPTION_ID="Xenova/vit-gpt2-image-captioning";
+let assistDetrPromise=null, assistCaptionPromise=null;
+function getAssistDetr(){
+  if(!assistDetrPromise) assistDetrPromise=(async()=>{
+    env.allowLocalModels=false;env.allowRemoteModels=true;
+    return await pipeline("object-detection",ASSIST_DETR_ID,{progress_callback:progressCb});
+  })().catch(e=>{assistDetrPromise=null;throw e;});
+  return assistDetrPromise;
+}
+function getAssistCaption(){
+  if(!assistCaptionPromise) assistCaptionPromise=(async()=>{
+    env.allowLocalModels=false;env.allowRemoteModels=true;
+    return await pipeline("image-to-text",ASSIST_CAPTION_ID,{progress_callback:progressCb});
+  })().catch(e=>{assistCaptionPromise=null;throw e;});
+  return assistCaptionPromise;
+}
+async function runAssistAI(blob){
+  if(!settings.assist) return {objects:[],caption:"",errors:[]};
+  const errors=[],objects=[];
+  const url=URL.createObjectURL(blob);
+  try{
+    setStatus("보조 AI 객체 검출 중…",52);
+    try{
+      const det=await getAssistDetr();
+      const out=await det(url,{threshold:0.55,top_k:10});
+      for(const o of out||[]) objects.push({label:o.label,score:o.score,box:o.box});
+    }catch(e){errors.push("객체 검출: "+(e.message||String(e)));}
+    try{
+      setStatus("보조 AI 이미지 설명 생성 중…",58);
+      const cap=await getAssistCaption();
+      const out=await cap(url,{max_new_tokens:30});
+      const generated=Array.isArray(out)?out[0]?.generated_text||"":out?.generated_text||"";
+      return {objects,caption:generated,errors};
+    }catch(e){errors.push("이미지 설명: "+(e.message||String(e)));}
+  }finally{URL.revokeObjectURL(url);}
+  return {objects,caption:"",errors};
+}
 const OWL_ID="Xenova/owlvit-base-patch32";
 let detectorPromise=null;
 function getDetector(){
@@ -193,7 +241,7 @@ async function detectBoxes(blob){
   const bmp=await createImageBitmap(blob);const W=bmp.width,H=bmp.height;bmp.close?.();
   const url=URL.createObjectURL(blob);
   let out;
-  try{out=await det(url,prompts,{threshold:0.1,percentage:true});}finally{URL.revokeObjectURL(url);}
+  try{out=await det(url,prompts,{threshold:0.18,top_k:40,percentage:true});}finally{URL.revokeObjectURL(url);}
   return out.map(o=>{
     const it=items.find(l=>l.en===o.label);if(!it)return null;
     let {xmin,ymin,xmax,ymax}=o.box;
@@ -374,7 +422,7 @@ async function findParts(blob,classifier,top,index,total){
   const MAXN={"사다리·난간":1,"배관":2,"전선관·케이블 트레이":1,"안내·경고 표지":1,"압력계":3,"게이트·글로브 밸브":3};
   const add=(l,x,y)=>{
     if(!l)return;
-    if(isClip?l.score<0.15:l.score<0.15)return;
+    if(l.score<0.20)return;
     if(HIDDEN.has(l.label)&&l.score<0.45)return; // 내부 부위는 확신이 높을 때만 표시
     cands.push({label:l.label,score:l.score,x,y,g:l.g,t:l.t,d:l.d,m:l.m});
   };
@@ -385,10 +433,11 @@ async function findParts(blob,classifier,top,index,total){
       const bx=await detectBoxes(blob);
       for(const b of bx){
         if(HIDDEN.has(b.label)&&b.score<0.3)continue;
-        if(b.score<0.12)continue;
+        if(b.score<0.20)continue;
         cands.push(b);
       }
-      usedOwl=cands.length>0;
+      usedOwl=cands.length>=3;
+      if(!usedOwl)cands.length=0;
     }catch(e){console.warn("OWL 검출 실패, 격자 분석으로 대체",e);}
   }
   if(isClip&&settings.parts&&!usedOwl){
@@ -408,12 +457,12 @@ async function findParts(blob,classifier,top,index,total){
         c.getContext("2d").drawImage(bmp,cx*bmp.width-w/2,cy*bmp.height-h/2,w,h,0,0,c.width,c.height);
         const bl=await new Promise(r=>c.toBlob(r,"image/jpeg",0.9));
         const u=URL.createObjectURL(bl);
-        try{const r=await classifier(u);add(r.find(l=>l.t==="p"||l.t==="w"),cx,cy);}finally{URL.revokeObjectURL(u);}
+        try{const r=await classifier(u,"parts");add(r.find(l=>l.t==="p"||l.t==="w"),cx,cy);}finally{URL.revokeObjectURL(u);}
       }catch{}
     }
     bmp.close?.();
   }else if(!isClip) add(top[0],.5,.5);
-  if(!cands.length&&top[0]&&top[0].t!=="n") cands.push({label:top[0].label,score:top[0].score,x:.5,y:.5,g:top[0].g,t:top[0].t,d:top[0].d,m:top[0].m});
+  // 부품이 검출되지 않으면 임의로 사진 중앙에 부품 표식을 만들지 않는다.
   cands.sort((a,b)=>b.score-a.score);
   const picked=[];
   for(const c of cands){
@@ -426,7 +475,7 @@ async function findParts(blob,classifier,top,index,total){
   return picked.map((p,i)=>({...p,n:i+1}));
 }
 /* ---------- 부품 직접 추가 (사진 위에 박스 그리기) ---------- */
-async function openAddDialog(file,opts,onAdd){
+async function openAddDialog(file,opts,onAdd,preset){
   const dlg=$("addDialog"),cv=$("addCanvas"),sel=$("addSel"),ctx=cv.getContext("2d");
   const bmp=await createImageBitmap(file);
   const W=Math.min(1200,bmp.width),H=Math.round(bmp.height*W/bmp.width);
@@ -434,6 +483,7 @@ async function openAddDialog(file,opts,onAdd){
   const base=document.createElement("canvas");base.width=W;base.height=H;base.getContext("2d").drawImage(bmp,0,0,W,H);bmp.close?.();
   sel.innerHTML=`<option value="">부품 이름 선택…</option>`+opts.map((l,k)=>`<option value="${k}">${escapeHtml(l.ko)}</option>`).join("");
   let r=null,st=null;
+  $("addName").value=preset||"";
   const draw=()=>{ctx.drawImage(base,0,0);if(r){ctx.strokeStyle="#000";ctx.lineWidth=Math.max(6,W*.008);ctx.strokeRect(r[0]*W,r[1]*H,(r[2]-r[0])*W,(r[3]-r[1])*H);ctx.strokeStyle="#ffd400";ctx.lineWidth=Math.max(3,W*.004);ctx.strokeRect(r[0]*W,r[1]*H,(r[2]-r[0])*W,(r[3]-r[1])*H);}};
   const pt=e=>{const b=cv.getBoundingClientRect();return [Math.min(1,Math.max(0,(e.clientX-b.left)/b.width)),Math.min(1,Math.max(0,(e.clientY-b.top)/b.height))];};
   cv.onpointerdown=e=>{e.preventDefault();cv.setPointerCapture(e.pointerId);st=pt(e);r=[...st,...st];draw();};
@@ -442,8 +492,9 @@ async function openAddDialog(file,opts,onAdd){
   draw();
   $("addCancel").onclick=()=>dlg.close();
   $("addOk").onclick=()=>{
-    if(!r||r[2]-r[0]<.01||r[3]-r[1]<.01||sel.value===""){$("addHint").textContent="사진 위를 드래그해 박스를 그리고, 이름을 선택하세요.";return;}
-    const l=opts[+sel.value];
+    const custom=$("addName").value.trim();
+    if(!r||r[2]-r[0]<.01||r[3]-r[1]<.01||(sel.value===""&&!custom)){$("addHint").textContent="사진 위를 드래그해 박스를 그리고, 이름을 입력하거나 선택하세요.";return;}
+    const l=custom?(opts.find(q=>q.ko===custom)||{ko:custom,g:null,t:"p"}):opts[+sel.value];
     onAdd({label:l.ko,score:1,x:(r[0]+r[2])/2,y:(r[1]+r[3])/2,g:l.g,t:l.t,d:l.d,m:l.m,box:[...r],fixed:true});
     dlg.close();
   };
@@ -523,6 +574,92 @@ $("bigClose").onclick=()=>$("bigDialog").close();
  $("bigDialog").addEventListener("close",()=>{z=1;apply();});}
 
 /* ---------- 사진 1장 분석 ---------- */
+/* ---------- 설비 분류 체계 (대분류 → 소분류 → 세부 부품) ---------- */
+const TAXONOMY={
+  "폐수처리설비":["노말펌프","정량펌프","교반기","약품 탱크","송풍기","배관·밸브"],
+  "약품투입설비":["정량펌프","약품 탱크","교반기","배관·밸브"],
+  "펌프설비":["노말펌프","수중펌프","정량펌프","진공펌프"],
+  "송풍·공조설비":["송풍기","팬"],
+  "탱크·저장설비":["FRP 탱크","스테인리스 탱크","약품 탱크"],
+  "배관·밸브설비":["배관","밸브","계기류"],
+  "전기·제어설비":["MCC 패널","인버터","제어반"],
+  "기타":[]
+};
+const PART_TEMPLATES=[
+  [/정량|계량/,["펌프 헤드","모터·감속기","스트로크 조절부","흡입 밸브","토출 밸브","압력계","배관","명판"]],
+  [/펌프/,["펌프 본체","모터","커플링","커플링 가드","베이스·받침대","흡입 배관","토출 배관","압력계","밸브","명판","베어링 하우징","메커니컬 실"]],
+  [/교반/,["교반기 모터","감속기","교반 축","임펠러","탱크 본체","명판"]],
+  [/탱크/,["탱크 본체","맨홀","레벨 게이지","배관","사다리·난간","명판"]],
+  [/송풍|팬/,["송풍기 본체","모터","벨트·풀리","벨트 커버","베이스·받침대","댐퍼","명판"]],
+  [/배관|밸브|계기/,["배관","밸브","플랜지","압력계","유량계","지지대"]],
+  [/MCC|인버터|제어반|패널/,["패널 본체","차단기","단자대","표시등","명판"]]
+];
+const GENERIC_PARTS=["본체","모터","배관","밸브","압력계","베이스·받침대","명판"];
+const partTemplate=minor=>{for(const [re,l] of PART_TEMPLATES)if(re.test(minor))return l;return GENERIC_PARTS;};
+const LAST_MAJOR_KEY="sfea_last_major";
+
+/* ---------- 학습데이터 저장소 (IndexedDB: 사진 + 박스 + 분류를 한 묶음으로) ---------- */
+const DB_NAME="sfea_dataset",DB_STORE="samples";
+function dbOpen(){return new Promise((res,rej)=>{const r=indexedDB.open(DB_NAME,1);r.onupgradeneeded=()=>r.result.createObjectStore(DB_STORE,{keyPath:"id",autoIncrement:true});r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);});}
+async function dbTx(mode,fn){const db=await dbOpen();return new Promise((res,rej)=>{const tx=db.transaction(DB_STORE,mode);const out=fn(tx.objectStore(DB_STORE));tx.oncomplete=()=>{db.close();res(out&&"result" in out?out.result:undefined);};tx.onerror=()=>{db.close();rej(tx.error);};tx.onabort=()=>{db.close();rej(tx.error);};});}
+const dbPut=rec=>dbTx("readwrite",st=>st.put(rec));
+const dbAll=()=>dbTx("readonly",st=>st.getAll());
+const dbClear=()=>dbTx("readwrite",st=>st.clear());
+async function refreshDatasetInfo(){
+  const el=$("datasetInfo");if(!el)return;
+  try{const rows=await dbAll();const boxes=rows.reduce((n,r)=>n+r.parts.length,0);
+    const names=new Set();rows.forEach(r=>r.parts.forEach(p=>names.add(p.label)));
+    const un=rows.filter(r=>r.unlabeled).length;el.textContent=rows.length?`담긴 사진 ${rows.length}장(미라벨 ${un}장) · 박스 ${boxes}개 · 부품 종류 ${names.size}개`:"아직 담긴 학습데이터가 없습니다. 분석 결과에서 '확인 완료 · 학습데이터에 담기'를 누르세요.";
+  }catch{el.textContent="학습데이터 저장소를 사용할 수 없습니다.";}
+}
+
+/* ---------- ZIP 만들기 (무압축, 외부 라이브러리 없음) ---------- */
+const CRC_T=(()=>{const t=new Uint32Array(256);for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;t[n]=c>>>0;}return t;})();
+const crc32=u8=>{let c=0xFFFFFFFF;for(let i=0;i<u8.length;i++)c=CRC_T[(c^u8[i])&255]^(c>>>8);return (c^0xFFFFFFFF)>>>0;};
+function makeZip(files){
+  const enc=new TextEncoder(),chunks=[],central=[];let off=0;
+  const d=new Date(),dt=(((d.getFullYear()-1980)<<9)|((d.getMonth()+1)<<5)|d.getDate())&0xFFFF,tm=((d.getHours()<<11)|(d.getMinutes()<<5)|(d.getSeconds()>>1))&0xFFFF;
+  for(const f of files){
+    const nm=enc.encode(f.name),crc=crc32(f.data),sz=f.data.length;
+    const lh=new DataView(new ArrayBuffer(30));
+    lh.setUint32(0,0x04034b50,true);lh.setUint16(4,20,true);lh.setUint16(6,0x0800,true);lh.setUint16(8,0,true);lh.setUint16(10,tm,true);lh.setUint16(12,dt,true);
+    lh.setUint32(14,crc,true);lh.setUint32(18,sz,true);lh.setUint32(22,sz,true);lh.setUint16(26,nm.length,true);lh.setUint16(28,0,true);
+    chunks.push(new Uint8Array(lh.buffer),nm,f.data);
+    const ch=new DataView(new ArrayBuffer(46));
+    ch.setUint32(0,0x02014b50,true);ch.setUint16(4,20,true);ch.setUint16(6,20,true);ch.setUint16(8,0x0800,true);ch.setUint16(10,0,true);ch.setUint16(12,tm,true);ch.setUint16(14,dt,true);
+    ch.setUint32(16,crc,true);ch.setUint32(20,sz,true);ch.setUint32(24,sz,true);ch.setUint16(28,nm.length,true);ch.setUint32(42,off,true);
+    central.push(new Uint8Array(ch.buffer),nm);
+    off+=30+nm.length+sz;
+  }
+  let cs=0;for(const c of central)cs+=c.length;
+  const e=new DataView(new ArrayBuffer(22));
+  e.setUint32(0,0x06054b50,true);e.setUint16(8,files.length,true);e.setUint16(10,files.length,true);e.setUint32(12,cs,true);e.setUint32(16,off,true);
+  return new Blob([...chunks,...central,new Uint8Array(e.buffer)],{type:"application/zip"});
+}
+async function exportDataset(){
+  const rows=await dbAll();
+  if(!rows.length){alert("담긴 학습데이터가 없습니다.");return;}
+  rows.sort((a,b)=>a.id-b.id);
+  const names=[];const idOf=n=>{let k=names.indexOf(n);if(k<0){names.push(n);k=names.length-1;}return k;};
+  const enc=new TextEncoder(),files=[];
+  const meta=[["파일","대분류","소분류","설비명","원본파일","저장시각","박스수","부품목록"]];
+  for(const r of rows){
+    const base="s"+String(r.id).padStart(4,"0");
+    if(r.unlabeled){files.push({name:`dataset/unlabeled/${base}.jpg`,data:new Uint8Array(await r.blob.arrayBuffer())});meta.push([base+".jpg",r.major,r.minor,r.equip||"",r.fileName,r.createdAt,0,"(미라벨)"]);continue;}
+    const lines=r.parts.map(p=>{const [a,b,c,d]=p.box;return `${idOf(p.label)} ${((a+c)/2).toFixed(6)} ${((b+d)/2).toFixed(6)} ${(c-a).toFixed(6)} ${(d-b).toFixed(6)}`;});
+    files.push({name:`dataset/${base}.jpg`,data:new Uint8Array(await r.blob.arrayBuffer())});
+    files.push({name:`dataset/${base}.txt`,data:enc.encode(lines.join("\n")+"\n")});
+    meta.push([base+".jpg",r.major,r.minor,r.equip||"",r.fileName,r.createdAt,r.parts.length,r.parts.map(p=>p.label).join("; ")]);
+  }
+  files.push({name:"dataset/classes.txt",data:enc.encode(names.join("\n")+"\n")});
+  files.push({name:"dataset/meta.csv",data:enc.encode("\uFEFF"+meta.map(r=>r.map(csvCell).join(",")).join("\r\n"))});
+  const blob=makeZip(files);
+  const d=new Date(),p=n=>String(n).padStart(2,"0");
+  const a=document.createElement("a");a.href=URL.createObjectURL(blob);
+  a.download=`dataset_${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}.zip`;
+  document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),4000);
+}
+
 async function analyzeOne(file,index,total,classifier){
   const base=5+Math.round(index/total*90);
   const span=Math.round(90/total);
@@ -538,6 +675,10 @@ async function analyzeOne(file,index,total,classifier){
   }
   ocrBase=base+Math.round(span*.4);ocrSpan=Math.round(span*.55);
   try{text=await runOCR(blob);}catch(e){ocrError=e.message||String(e);}
+  let assist={objects:[],caption:"",errors:[]};
+  if(settings.assist){
+    try{assist=await runAssistAI(blob);}catch(e){assist.errors=[e.message||String(e)];}
+  }
 
   const hints=equipmentHints(labels,text);
   const plate=parseNameplate(text);
@@ -561,8 +702,21 @@ async function analyzeOne(file,index,total,classifier){
   // 2) 제목·분류 후보
   const title=document.createElement("div");
   title.innerHTML=`<h3>${escapeHtml(hints.name)}</h3><div class="muted">${escapeHtml(file.name)}</div>`
-    +labels.map(x=>`<span class="tag">${escapeHtml(x.label)} ${Math.round(x.score*100)}%</span>`).join("");
+    +labels.map(x=>`<span class="tag">${escapeHtml(x.label)} · 유사도 ${Math.round(x.score*100)}%</span>`).join("");
   card.append(title);
+
+  // 3-0) 설비 분류 입력 (대분류 → 소분류) · 사람이 확인
+  const cls={major:"",minor:"",equip:""};
+  try{cls.major=localStorage.getItem(LAST_MAJOR_KEY)||"";}catch{}
+  const clsBox=document.createElement("div");clsBox.className="clsBox";
+  clsBox.innerHTML=`<h4>설비 분류 <span class="muted">(AI 제안 → 사람이 확인)</span></h4>
+    <label>대분류<input class="clsMajor" list="dlMajor" placeholder="예: 폐수처리설비" autocomplete="off"></label>
+    <label>소분류<input class="clsMinor" list="dlMinor" placeholder="예: 노말펌프" autocomplete="off"></label>
+    <label>설비명·태그번호 (선택)<input class="clsEquip" placeholder="예: P-101 이송펌프" autocomplete="off"></label>
+    <div class="chips aiChip"></div><div class="chips tmplBox"></div>`;
+  const inMajor=clsBox.querySelector(".clsMajor"),inMinor=clsBox.querySelector(".clsMinor"),inEquip=clsBox.querySelector(".clsEquip");
+  inMajor.value=cls.major;
+  card.append(clsBox);
 
   // 3) 부위별 상세 명칭·설명
   const partOpts=ALL.filter(l=>l.t==="p"||l.t==="w");
@@ -570,6 +724,10 @@ async function analyzeOne(file,index,total,classifier){
   addBtn.onclick=()=>openAddDialog(file,partOpts,async np=>{parts.push(np);await redraw();renderList();});
   card.append(addBtn);
   const listBox=document.createElement("div");card.append(listBox);
+  const saveRow=document.createElement("div");saveRow.className="saveRow";card.append(saveRow);
+  const saveBtn=document.createElement("button");saveBtn.type="button";saveBtn.className="primary";saveBtn.textContent="✅ 확인 완료 · 학습데이터에 담기";
+  const saveMsg=document.createElement("p");saveMsg.className="muted";saveMsg.textContent="대분류·소분류를 입력하고 부품 이름과 박스를 확인한 뒤 눌러 주세요. 사진·박스·분류가 한 묶음으로 저장됩니다.";
+  saveRow.append(saveBtn,saveMsg);
   const renderList=()=>{
     parts.forEach((p,i)=>p.n=i+1);
     listBox.innerHTML="";
@@ -581,21 +739,56 @@ async function analyzeOne(file,index,total,classifier){
       const desc=p.d||EQUIP_DESC[p.label]||(g?g.desc:"");
       const chk=p.m||(g?g.maint:"");
       const li=document.createElement("li");if(p.t==="w")li.className="warnItem";
-      li.innerHTML=`<b>${p.n}. ${escapeHtml(p.label)}</b>${p.fixed?" ✎":""} <span class="muted">${Math.round(p.score*100)}% · ${posName(p.x,p.y)}${p.t==="w"?" · 상태 이상 후보":""}</span>`
+      li.innerHTML=`<b>${p.n}. ${escapeHtml(p.label)}</b>${p.fixed?" ✎":""} <span class="muted">유사도 ${Math.round(p.score*100)}% · ${posName(p.x,p.y)}${p.t==="w"?" · 상태 이상 후보":""}</span>`
         +(desc?`<p>${escapeHtml(desc)}</p>`:"")+(chk?`<p><b>점검:</b> ${escapeHtml(chk)}</p>`:"");
       const row=document.createElement("div");row.className="fixRow";
       const sel=document.createElement("select");
-      sel.innerHTML=`<option value="">이름 변경…</option>`+partOpts.map((l,k)=>`<option value="${k}">${escapeHtml(l.ko)}</option>`).join("");
-      sel.onchange=async()=>{if(sel.value==="")return;const l=partOpts[+sel.value];Object.assign(p,{label:l.ko,g:l.g,t:l.t,d:l.d,m:l.m,fixed:true});await redraw();renderList();};
+      sel.innerHTML=`<option value="">이름 변경…</option><option value="__c">✎ 직접 입력…</option>`+partOpts.map((l,k)=>`<option value="${k}">${escapeHtml(l.ko)}</option>`).join("");
+      sel.onchange=async()=>{
+        if(sel.value==="")return;
+        if(sel.value==="__c"){const v=(prompt("부품 이름을 입력하세요","")||"").trim();if(!v){sel.value="";return;}Object.assign(p,{label:v,fixed:true});}
+        else{const l=partOpts[+sel.value];Object.assign(p,{label:l.ko,g:l.g,t:l.t,d:l.d,m:l.m,fixed:true});}
+        await redraw();renderList();refreshTmpl();
+      };
       const del=document.createElement("button");del.type="button";del.className="small";del.textContent="✕ 삭제";
       del.onclick=async()=>{parts.splice(i,1);await redraw();renderList();};
       row.append(sel,del);li.append(row);ul.append(li);
     });
     listBox.append(ul);
-    const ex=document.createElement("button");ex.type="button";ex.className="small";ex.textContent="📦 학습데이터 저장 (YOLO)";
-    ex.onclick=()=>exportYolo(file,parts,partOpts);listBox.append(ex);
   };
   renderList();
+  // 분류 입력 동작: 소분류별 세부 부품 추천 칩, 학습데이터 담기
+  const aiChip=clsBox.querySelector(".aiChip"),tmplBox=clsBox.querySelector(".tmplBox");
+  const mkChip=(txt,fn,cls2)=>{const b=document.createElement("button");b.type="button";b.className="chip"+(cls2?" "+cls2:"");b.textContent=txt;b.onclick=fn;return b;};
+  const refreshTmpl=()=>{
+    tmplBox.innerHTML="";
+    const minor=cls.minor.trim();if(!minor)return;
+    const have=new Set(parts.map(p=>p.label));
+    const h=document.createElement("div");h.className="muted chipHead";h.textContent=`'${minor}' 추천 세부 부품 — 누르면 사진에서 박스를 그려 추가`;tmplBox.append(h);
+    partTemplate(minor).forEach(n=>tmplBox.append(mkChip((have.has(n)?"✓ ":"+ ")+n,()=>openAddDialog(file,partOpts,async np=>{parts.push(np);await redraw();renderList();refreshTmpl();},n),have.has(n)?"done":"")));
+  };
+  const fillMinorList=()=>{const dl=$("dlMinor");if(!dl)return;const m=TAXONOMY[inMajor.value.trim()]||[...new Set(Object.values(TAXONOMY).flat())];dl.innerHTML=m.map(x=>`<option value="${escapeHtml(x)}">`).join("");};
+  inMajor.oninput=()=>{cls.major=inMajor.value;fillMinorList();};
+  inMajor.onfocus=fillMinorList;inMinor.onfocus=fillMinorList;
+  inMinor.oninput=()=>{cls.minor=inMinor.value;refreshTmpl();};
+  inEquip.oninput=()=>{cls.equip=inEquip.value;};
+  if(hints&&hints.name&&hints.gi!=null){aiChip.append(mkChip(`AI 제안 소분류: ${hints.name} (누르면 적용)`,()=>{inMinor.value=hints.name;cls.minor=hints.name;refreshTmpl();},"ai"));}
+  let savedId=null;
+  saveBtn.onclick=async()=>{
+    if(!cls.major.trim()||!cls.minor.trim()){alert("대분류와 소분류를 먼저 입력해 주세요.");return;}
+    if(!parts.length){alert("저장할 부품이 없습니다. 부품을 추가하거나 확인해 주세요.");return;}
+    try{
+      const rec={createdAt:new Date().toLocaleString("ko-KR"),fileName:file.name,major:cls.major.trim(),minor:cls.minor.trim(),equip:cls.equip.trim(),blob,
+        parts:parts.map(p=>({label:p.label,box:p.box||[Math.max(0,p.x-.1),Math.max(0,p.y-.1),Math.min(1,p.x+.1),Math.min(1,p.y+.1)]}))};
+      if(savedId!=null)rec.id=savedId;
+      savedId=await dbPut(rec);
+      try{for(const u of (await dbAll()).filter(x=>x.unlabeled&&x.fileName===file.name))await dbTx("readwrite",st=>st.delete(u.id));}catch{}
+      try{localStorage.setItem(LAST_MAJOR_KEY,cls.major.trim());}catch{}
+      saveBtn.textContent="✔ 담김 · 수정 후 다시 누르면 덮어씀";
+      saveMsg.textContent=`${cls.major.trim()} → ${cls.minor.trim()} · 부품 ${parts.length}개 저장됨`;
+      refreshDatasetInfo();
+    }catch(e){alert("저장 실패: "+(e.message||e));}
+  };
   // 3-2) 이 설비의 일반 구성 부위(참고)
   if(hints.gi!=null){
     const seen=new Set(parts.map(p=>p.label));
@@ -618,6 +811,14 @@ async function analyzeOne(file,index,total,classifier){
   if(!classifier) html+=`<p class="muted">AI 모델 연결 실패로 OCR만 수행했습니다.</p>`;
   if(modelError) html+=`<p class="muted">AI 분류 오류: ${escapeHtml(modelError)} · OCR 결과는 별도로 표시했습니다.</p>`;
   if(ocrError) html+=`<p class="muted">OCR 오류: ${escapeHtml(ocrError)}</p>`;
+  if(settings.assist){
+    html+=`<h4>보조 AI 분석</h4>`;
+    if(assist.caption) html+=`<p><b>이미지 설명:</b> ${escapeHtml(assist.caption)}</p>`;
+    if(assist.objects.length){
+      html+=`<ul class="partList">`+assist.objects.map(o=>`<li><b>${escapeHtml(o.label)}</b> <span class="muted">${Math.round(o.score*100)}%</span></li>`).join("")+`</ul>`;
+    }else if(!assist.caption) html+=`<p class="muted">보조 AI 결과가 없습니다.</p>`;
+    if(assist.errors.length) html+=`<p class="muted">보조 AI 일부 오류: ${escapeHtml(assist.errors.join(" · "))}</p>`;
+  }
   html+=`<p class="muted">※ AI 분류와 화살표 위치는 참고용이며, 실제 설비명·사양을 확정하지 않습니다.</p>`;
   card.insertAdjacentHTML("beforeend",html);
   $("results").append(card);
@@ -625,6 +826,10 @@ async function analyzeOne(file,index,total,classifier){
   saveHistory({date:new Date().toLocaleString("ko-KR"),file:file.name,name:hints.name,ocr:text,labels:labels.map(x=>x.label).join("; "),parts:parts.map(p=>`${p.n}.${p.label}(${posName(p.x,p.y)})`).join("; "),plate:plate.map(r=>`${r[0]}:${r[1]}`).join("; ")});
 }
 
+$("dsExportBtn").onclick=()=>exportDataset().catch(e=>alert("내보내기 실패: "+(e.message||e)));
+$("dsClearBtn").onclick=async()=>{if(confirm("담아 둔 학습데이터를 모두 삭제할까요? (분석 기록은 유지됩니다)")){await dbClear();refreshDatasetInfo();}};
+$("dlMajor").innerHTML=Object.keys(TAXONOMY).map(x=>`<option value="${escapeHtml(x)}">`).join("");
+refreshDatasetInfo();
 $("analyzeBtn").onclick=async()=>{
   if(busy||!files.length)return;
   busy=true;$("analyzeBtn").disabled=true;
@@ -692,6 +897,8 @@ $("modelSelect").value=settings.model;
 $("customModel").value=settings.customId;
 $("customModel").hidden=settings.model!=="custom";
 $("modelSelect").onchange=e=>{setSetting("model",e.target.value);$("customModel").hidden=e.target.value!=="custom";};
+$("assistToggle").checked=!!settings.assist;
+$("assistToggle").onchange=e=>setSetting("assist",e.target.checked);
 $("customModel").onchange=e=>setSetting("customId",e.target.value.trim());
 $("focusToggle").checked=settings.focus!==false;
 $("focusToggle").onchange=e=>setSetting("focus",e.target.checked);
@@ -708,6 +915,51 @@ $("guideBtn").onclick=()=>openGuide(null);
 $("results").addEventListener("click",e=>{if(e.target.closest("[data-guide]"))openGuide(null);});
 $("guideClose").onclick=()=>{setSetting("skipGuide",$("guideSkip").checked);guideThen=null;guide.close();};
 $("guideStart").onclick=()=>{setSetting("skipGuide",$("guideSkip").checked);const f=guideThen;guideThen=null;guide.close();f?.();};
+
+
+/* ---------- 촬영 수집 모드 (연속 촬영 → 학습데이터에 바로 저장) ---------- */
+const col=$("collectDialog");let colStream=null,colLast=null,colN=0;
+const colMsg=m=>{$("colMsg").textContent=m||"";};
+async function colRefresh(){try{const r=(await dbAll()).filter(x=>x.unlabeled);colN=r.length;$("colCount").textContent=`미라벨 ${r.length}장`;const l=r.sort((a,b)=>b.id-a.id)[0];colLast=l?l.id:null;const t=$("colThumb");if(t.dataset.u)URL.revokeObjectURL(t.dataset.u);if(l){const u=URL.createObjectURL(l.blob);t.dataset.u=u;t.style.backgroundImage=`url(${u})`;}else{t.dataset.u="";t.style.backgroundImage="";}}catch{}}
+async function colStart(){
+  if(!navigator.mediaDevices?.getUserMedia){alert("이 브라우저는 카메라 직접 촬영을 지원하지 않습니다. HTTPS 주소에서 Chrome으로 열어 주세요.");return;}
+  col.showModal();colMsg("카메라 준비 중…");
+  try{
+    colStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"},width:{ideal:2560},height:{ideal:1920}},audio:false});
+    const v=$("colVideo");v.srcObject=colStream;await v.play().catch(()=>{});colMsg("");$("colShot").disabled=false;
+  }catch(e){colMsg("카메라를 열 수 없습니다: 브라우저의 카메라 권한을 허용해 주세요.");$("colShot").disabled=true;}
+  const dm=$("colMajor"),dn=$("colMinor"),de=$("colEquip");dm.value=settings.colMajor||"";dn.value=settings.colMinor||"";de.value=settings.colEquip||"";
+  colRefresh();
+}
+function colStop(){if(colStream){colStream.getTracks().forEach(t=>t.stop());colStream=null;}$("colVideo").srcObject=null;}
+async function colShoot(){
+  const v=$("colVideo");if(!v.videoWidth)return;
+  const major=$("colMajor").value.trim(),minor=$("colMinor").value.trim(),equip=$("colEquip").value.trim();
+  if(!minor){colMsg("소분류(예: 노말펌프)를 먼저 입력해 주세요.");$("colMinor").focus();return;}
+  setSetting("colMajor",major);setSetting("colMinor",minor);setSetting("colEquip",equip);
+  const cv=document.createElement("canvas");cv.width=v.videoWidth;cv.height=v.videoHeight;cv.getContext("2d").drawImage(v,0,0);
+  const blob=await new Promise(r=>cv.toBlob(r,"image/jpeg",0.92));if(!blob)return;
+  const d=new Date(),p=n=>String(n).padStart(2,"0");
+  try{
+    await dbPut({blob,parts:[],major,minor,equip,unlabeled:true,fileName:`capture_${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.jpg`,createdAt:d.toISOString()});
+    navigator.vibrate?.(30);colMsg("✔ 저장됨");setTimeout(()=>colMsg(""),700);
+    await colRefresh();refreshDatasetInfo();
+  }catch{colMsg("저장 실패: 저장 공간을 확인해 주세요.");}
+}
+$("collectOpen").onclick=colStart;
+$("colShot").onclick=colShoot;
+$("colClose").onclick=()=>{colStop();col.close();};
+col.addEventListener("close",colStop);
+$("colUndo").onclick=async()=>{if(colLast==null||!confirm("마지막으로 찍은 사진을 삭제할까요?"))return;await dbTx("readwrite",st=>st.delete(colLast));await colRefresh();refreshDatasetInfo();};
+$("dsLoadBtn").onclick=async()=>{
+  if(busy)return;
+  const rows=(await dbAll()).filter(r=>r.unlabeled);
+  if(!rows.length){alert("불러올 미라벨 촬영 사진이 없습니다.");return;}
+  const known=new Set(files.map(fileKey));let add=0;
+  for(const r of rows){if(files.length>=MAX_FILES)break;const f=new File([r.blob],r.fileName,{type:"image/jpeg",lastModified:new Date(r.createdAt).getTime()});if(known.has(fileKey(f)))continue;files.push(f);add++;}
+  renderPreviews();notice(`촬영 사진 ${add}장을 분석 목록에 불러왔습니다. 분석 후 박스·이름을 확인하고 '학습데이터에 담기'를 누르면 라벨된 데이터가 됩니다.`);
+  scrollTo({top:0,behavior:"smooth"});
+};
 
 /* ---------- 앱 설치 ---------- */
 let deferredPrompt=null;
