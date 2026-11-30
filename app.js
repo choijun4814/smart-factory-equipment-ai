@@ -1,8 +1,8 @@
 import { pipeline, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2";
 import Tesseract from "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.esm.min.js";
 
-const BUILD = "0007";
-const VERSION = "1.2.0";
+const BUILD = "0008";
+const VERSION = "1.3.0";
 const BUILD_STAMP = "2026-11-30 KST";
 const MODEL_ID = "onnx-community/mobilenet_v2_0.35_96";
 const CLIP_MODEL_ID = "Xenova/clip-vit-base-patch32";
@@ -21,7 +21,7 @@ let busy = false;
 const qualityWarn = new Map();
 
 /* ---------- 설정 ---------- */
-const DEFAULTS = {model:"clip",customId:"",skipGuide:false};
+const DEFAULTS = {model:"clip",customId:"",skipGuide:false,parts:true};
 function loadSettings(){try{return {...DEFAULTS,...JSON.parse(localStorage.getItem(SETTINGS_KEY)||"{}")};}catch{return {...DEFAULTS};}}
 let settings = loadSettings();
 function setSetting(k,v){settings[k]=v;try{localStorage.setItem(SETTINGS_KEY,JSON.stringify(settings));}catch{}}
@@ -230,6 +230,75 @@ function equipmentHints(labels,text){
   };
 }
 
+/* ---------- 부위별 화살표 표시 ---------- */
+const posName=(x,y)=>((y<.38?"위쪽":y>.62?"아래쪽":"")+" "+(x<.38?"왼쪽":x>.62?"오른쪽":"")).trim()||"중앙";
+async function findParts(blob,classifier,top,index,total){
+  const found=new Map();
+  const isClip=settings.model==="clip";
+  const add=(l,x,y)=>{
+    if(!l)return;
+    if(isClip?(l.g==null||l.score<0.3):l.score<0.15)return;
+    const o=found.get(l.label);
+    if(!o||l.score>o.score)found.set(l.label,{label:l.label,score:l.score,x,y});
+  };
+  add(top[0],.5,.5);
+  if(isClip&&settings.parts){
+    const bmp=await createImageBitmap(blob);
+    const regions=[[.5,.5,.5],[.3,.3,.6],[.7,.3,.6],[.3,.7,.6],[.7,.7,.6]]; // 중심x,중심y,크기비율
+    for(let i=0;i<regions.length;i++){
+      const [cx,cy,sz]=regions[i];
+      setStatus(`${index+1}/${total} 부위 분석 중… (${i+1}/${regions.length})`,ocrBase+ocrSpan);
+      try{
+        const w=bmp.width*sz,h=bmp.height*sz,k=Math.min(1,320/Math.max(w,h));
+        const c=document.createElement("canvas");c.width=Math.max(8,Math.round(w*k));c.height=Math.max(8,Math.round(h*k));
+        c.getContext("2d").drawImage(bmp,cx*bmp.width-w/2,cy*bmp.height-h/2,w,h,0,0,c.width,c.height);
+        const b=await new Promise(r=>c.toBlob(r,"image/jpeg",0.9));
+        const u=URL.createObjectURL(b);
+        try{const r=await classifier(u);add(r[0],cx,cy);}finally{URL.revokeObjectURL(u);}
+      }catch{}
+    }
+    bmp.close?.();
+  }
+  return [...found.values()].sort((a,b)=>b.score-a.score).slice(0,4);
+}
+function drawArrow(x,x1,y1,x2,y2,fs){
+  const ang=Math.atan2(y2-y1,x2-x1),hl=fs*.9;
+  const ex=x2-Math.cos(ang)*4,ey=y2-Math.sin(ang)*4;
+  for(const [col,lw] of [["rgba(0,0,0,.7)",fs*.32],["#ffd400",fs*.17]]){
+    x.strokeStyle=col;x.fillStyle=col;x.lineWidth=lw;x.lineCap="round";
+    x.beginPath();x.moveTo(x1,y1);x.lineTo(ex,ey);x.stroke();
+    x.beginPath();x.moveTo(ex,ey);
+    x.lineTo(ex-hl*Math.cos(ang-.45),ey-hl*Math.sin(ang-.45));
+    x.lineTo(ex-hl*Math.cos(ang+.45),ey-hl*Math.sin(ang+.45));x.closePath();x.fill();
+  }
+}
+async function drawAnnotated(blob,parts){
+  const bmp=await createImageBitmap(blob);
+  const W=Math.min(900,bmp.width),H=Math.round(bmp.height*W/bmp.width);
+  const c=document.createElement("canvas");c.width=W;c.height=H;
+  const x=c.getContext("2d");x.drawImage(bmp,0,0,W,H);bmp.close?.();
+  const fs=Math.max(14,Math.round(W*.036)),pad=Math.round(fs*.45),bh=fs+pad*2;
+  x.font=`700 ${fs}px "Noto Sans KR",system-ui,sans-serif`;x.textBaseline="middle";
+  const items=parts.map(p=>({...p,tx:p.x*W,ty:p.y*H,text:`${p.label} ${Math.round(p.score*100)}%`})).sort((a,b)=>a.ty-b.ty);
+  const used={L:[],R:[]};
+  for(const it of items){
+    it.w=x.measureText(it.text).width+pad*2;it.side=it.x<.5?"L":"R";
+    let y=Math.min(Math.max(it.ty-bh/2,6),H-bh-6);
+    for(const o of used[it.side]) if(y<o+bh+6&&y+bh>o-6) y=o+bh+6;
+    it.by=Math.min(y,H-bh-6);it.bx=it.side==="L"?8:W-it.w-8;used[it.side].push(it.by);
+  }
+  for(const it of items){
+    const ax=it.side==="L"?it.bx+it.w:it.bx,ay=it.by+bh/2;
+    drawArrow(x,ax,ay,it.tx,it.ty,fs);
+    x.fillStyle="#fff";x.strokeStyle="#10243a";x.lineWidth=3;
+    x.beginPath();x.arc(it.tx,it.ty,fs*.28,0,7);x.fill();x.stroke();
+    x.fillStyle="rgba(16,36,58,.9)";x.strokeStyle="#ffd400";x.lineWidth=2;
+    x.fillRect(it.bx,it.by,it.w,bh);x.strokeRect(it.bx,it.by,it.w,bh);
+    x.fillStyle="#fff";x.fillText(it.text,it.bx+pad,it.by+bh/2+1);
+  }
+  return c;
+}
+
 /* ---------- 사진 1장 분석 ---------- */
 async function analyzeOne(file,index,total,classifier){
   const base=5+Math.round(index/total*90);
@@ -249,6 +318,8 @@ async function analyzeOne(file,index,total,classifier){
 
   const hints=equipmentHints(labels,text);
   const plate=parseNameplate(text);
+  let parts=[];
+  if(classifier&&labels.length){try{parts=await findParts(blob,classifier,labels,index,total);}catch{}}
 
   const card=document.createElement("article");card.className="resultCard";
   const head=document.createElement("div");head.className="resultTitle";
@@ -257,6 +328,17 @@ async function analyzeOne(file,index,total,classifier){
   title.innerHTML=`<h3>${escapeHtml(hints.name)}</h3><div class="muted">${escapeHtml(file.name)}</div>`
     +labels.map(x=>`<span class="tag">${escapeHtml(x.label)} ${Math.round(x.score*100)}%</span>`).join("");
   head.append(img,title);card.append(head);
+  if(parts.length){
+    try{
+      const cv=await drawAnnotated(blob,parts);cv.className="annot";card.append(cv);
+      const ul=document.createElement("ul");ul.className="partList";
+      ul.innerHTML=parts.map(p=>`<li>📍 <b>${escapeHtml(p.label)}</b> ${Math.round(p.score*100)}% · ${posName(p.x,p.y)}</li>`).join("");
+      card.append(ul);
+      const sv=document.createElement("button");sv.type="button";sv.className="small";sv.textContent="화살표 이미지 저장";
+      sv.onclick=()=>cv.toBlob(b=>{const a=document.createElement("a");a.href=URL.createObjectURL(b);a.download=`설비_${file.name.replace(/\.[^.]+$/,"")}.jpg`;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),1000);},"image/jpeg",.92);
+      card.append(sv);
+    }catch{}
+  }
 
   let html=`<h4>설비 정보 참고</h4><p>${escapeHtml(hints.desc)}</p><p><b>점검 참고:</b> ${escapeHtml(hints.maint)}</p>`;
   if(plate.length){
@@ -343,6 +425,8 @@ $("customModel").value=settings.customId;
 $("customModel").hidden=settings.model!=="custom";
 $("modelSelect").onchange=e=>{setSetting("model",e.target.value);$("customModel").hidden=e.target.value!=="custom";};
 $("customModel").onchange=e=>setSetting("customId",e.target.value.trim());
+$("partsToggle").checked=settings.parts;
+$("partsToggle").onchange=e=>setSetting("parts",e.target.checked);
 const guide=$("guideDialog");let guideThen=null;
 function openGuide(then){
   if(typeof guide.showModal!=="function"){then?.();return;}
@@ -354,6 +438,36 @@ $("guideBtn").onclick=()=>openGuide(null);
 $("results").addEventListener("click",e=>{if(e.target.closest("[data-guide]"))openGuide(null);});
 $("guideClose").onclick=()=>{setSetting("skipGuide",$("guideSkip").checked);guideThen=null;guide.close();};
 $("guideStart").onclick=()=>{setSetting("skipGuide",$("guideSkip").checked);const f=guideThen;guideThen=null;guide.close();f?.();};
+
+/* ---------- 앱 설치 ---------- */
+let deferredPrompt=null;
+if(matchMedia("(display-mode: standalone)").matches){$("installPanel").hidden=true;}
+window.addEventListener("beforeinstallprompt",e=>{e.preventDefault();deferredPrompt=e;$("installBtn").hidden=false;$("installMsg").textContent="설치할 수 있습니다. 아래 버튼을 눌러 주세요.";});
+window.addEventListener("appinstalled",()=>{deferredPrompt=null;$("installBtn").hidden=true;$("installMsg").textContent="설치되었습니다. 홈 화면/앱 목록에서 실행하세요.";});
+$("installBtn").onclick=async()=>{if(!deferredPrompt)return;deferredPrompt.prompt();try{await deferredPrompt.userChoice;}catch{}deferredPrompt=null;$("installBtn").hidden=true;};
+setTimeout(()=>{if(!deferredPrompt&&!$("installPanel").hidden)$("installMsg").textContent="설치 버튼이 나타나지 않았습니다. '설치 점검'을 눌러 원인을 확인하세요.";},4000);
+$("diagBtn").onclick=async()=>{
+  const out=[],ok=(c,t)=>out.push(`${c?"✅":"❌"} ${t}`);
+  ok(isSecureContext,"HTTPS 보안 연결");
+  const link=document.querySelector('link[rel=manifest]');let m=null;
+  try{const r=await fetch(link.href,{cache:"no-store"});ok(r.ok,`manifest 응답 ${r.status}`);m=await r.json();}catch(e){ok(false,`manifest 읽기 실패: ${e.message}`);}
+  if(m){
+    ok(!!(m.name||m.short_name),"앱 이름");ok(!!m.start_url,`start_url: ${m.start_url}`);
+    ok(["standalone","fullscreen","minimal-ui"].includes(m.display),`display: ${m.display}`);
+    for(const ic of m.icons||[]){
+      const src=new URL(ic.src,link.href).href;
+      const info=await new Promise(res=>{const i=new Image();i.onload=()=>res(`${i.naturalWidth}x${i.naturalHeight}`);i.onerror=()=>res(null);i.src=src;});
+      ok(info&&info===ic.sizes,`아이콘 ${ic.sizes} ${ic.purpose||""} → ${info||"불러오기 실패"}`);
+    }
+  }
+  if("serviceWorker" in navigator){
+    const reg=await navigator.serviceWorker.getRegistration();
+    ok(!!reg,"서비스워커 등록");ok(!!navigator.serviceWorker.controller,"서비스워커 제어 중 (아니면 한 번 새로고침)");
+  }else ok(false,"서비스워커 미지원");
+  ok(!!deferredPrompt,"설치 이벤트 수신");
+  if(!deferredPrompt) out.push("\n※ 위 항목이 모두 ✅인데 이벤트가 없으면: 홈 화면·앱 목록에 '설비분석'이 이미 설치돼 있는지 확인하고 삭제 후 Chrome을 완전히 종료했다가 다시 열어 보세요. 급하면 Chrome 메뉴(⋮) → '설치 및 바로가기 만들기' → '바로가기 만들기'로 홈 화면 아이콘을 만들 수 있습니다.");
+  const pre=$("diagOut");pre.hidden=false;pre.textContent=out.join("\n");
+};
 
 /* ---------- 서비스워커 / 업데이트 ---------- */
 if("serviceWorker" in navigator&&location.protocol.startsWith("http")){

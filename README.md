@@ -1,10 +1,14 @@
-# Smart Factory Equipment AI — BUILD 0007
+# Smart Factory Equipment AI — BUILD 0008
 
-- Version: 1.2.0
-- Build: 0007
+- Version: 1.3.0
+- Build: 0008
 - Build date: 2026-11-30 (KST)
 
-## 이번 수정 (0006 → 0007)
+## 이번 수정 (0007 → 0008)
+- 사진 위에 화살표 + 설비 명칭(글자) 표시, 부위 목록(위치 포함)과 화살표 이미지 저장 버튼
+- 앱 설치 패널: 설치 버튼(beforeinstallprompt), '설치 점검' 진단, maskable 아이콘 분리, manifest 보강
+
+## 이전 수정 (0006 → 0007)
 - 카메라 버튼 누르면 명판 촬영 요령 안내 화면 표시("다시 보지 않기" 지원), 요령 다시 보기 링크
 - 선택한 사진의 어두움·빛 반사·흐림을 간이 점검해 미리보기에 ⚠ 표시
 - 분석 모델 선택: 설비 분류(CLIP 제로샷, 기본) / MobileNet / Hugging Face 모델 ID 직접 입력

@@ -1,7 +1,7 @@
-const VERSION = "1.2.0";
-const CACHE_NAME = `sfea-build-0007-v${VERSION}`;
+const VERSION = "1.3.0";
+const CACHE_NAME = `sfea-build-0008-v${VERSION}`;
 const CDN_CACHE = "sfea-cdn-v1";
-const CORE = ["./","./index.html","./style.css","./app.js","./manifest.json","./version.json","./assets/icon.svg","./assets/icon-192.png","./assets/icon-512.png"];
+const CORE = ["./","./index.html","./style.css","./app.js","./manifest.json","./version.json","./assets/icon.svg","./assets/icon-192.png","./assets/icon-512.png","./assets/icon-maskable-512.png"];
 
 self.addEventListener("install",e=>{
   e.waitUntil(caches.open(CACHE_NAME).then(c=>c.addAll(CORE)).then(()=>self.skipWaiting()));
