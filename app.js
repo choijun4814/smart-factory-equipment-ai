@@ -1,20 +1,24 @@
 import { pipeline, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2";
 import Tesseract from "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.esm.min.js";
 
-const BUILD = "0004";
-const VERSION = "1.0.3";
+const BUILD = "0005";
+const VERSION = "1.0.4";
 const MODEL_ID = "onnx-community/mobilenet_v2_0.35_96";
 const $ = id => document.getElementById(id);
 let files = [];
 let classifierPromise = null;
 let busy = false;
 
-$("buildTag").textContent = `BUILD ${BUILD} · 2026-11-30 14:51 KST`;
+$("buildTag").textContent = `BUILD ${BUILD} · 2026-11-30 15:00 KST`;
 $("versionText").textContent = `v${VERSION}`;
-$("photoInput").addEventListener("change", e => {
-  files = [...files, ...Array.from(e.target.files || [])].filter(f => f.type.startsWith("image/")).slice(0,12);
-  renderPreviews(); e.target.value = "";
-});
+function addSelectedPhotos(e) {
+  const selected = Array.from(e.target.files || []).filter(f => f.type.startsWith("image/"));
+  files = [...files, ...selected].slice(0,12);
+  renderPreviews();
+  e.target.value = "";
+}
+$("cameraInput").addEventListener("change", addSelectedPhotos);
+$("galleryInput").addEventListener("change", addSelectedPhotos);
 $("clearBtn").onclick = () => { files=[]; renderPreviews(); $("results").innerHTML=""; $("emptyResult").hidden=false; };
 function renderPreviews(){
   $("previewList").innerHTML="";

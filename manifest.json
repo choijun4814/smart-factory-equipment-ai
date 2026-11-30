@@ -26,5 +26,8 @@
       "type": "image/png",
       "purpose": "maskable"
     }
-  ]
+  ],
+  "id": "./",
+  "description": "갤럭시에서 카메라와 갤러리 사진을 선택해 설비를 분석하는 앱",
+  "orientation": "portrait"
 }
