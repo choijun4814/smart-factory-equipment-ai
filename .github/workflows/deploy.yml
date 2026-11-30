@@ -1,41 +1,49 @@
-
 name: Deploy Smart Factory Equipment AI
-
 on:
   push:
-    branches:
-      - main
+    branches: [main]
   workflow_dispatch:
-
 permissions:
   contents: read
   pages: write
   id-token: write
-
 concurrency:
   group: pages
   cancel-in-progress: true
-
 jobs:
   deploy:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
       - name: Setup Pages
         uses: actions/configure-pages@v5
-
+      - name: Prepare site (ZIP 파일이 있으면 압축을 풀어 배포)
+        run: |
+          mkdir _site
+          ZIP=$(ls -1 ./*.zip 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$ZIP" ]; then
+            echo "ZIP 배포: $ZIP"
+            mkdir _unz
+            unzip -q -o "$ZIP" -d _unz
+            SRC=_unz
+            if [ ! -f _unz/index.html ] && [ "$(ls -A1 _unz | wc -l)" = "1" ] && [ -d "_unz/$(ls -A1 _unz)" ]; then
+              SRC="_unz/$(ls -A1 _unz)"
+            fi
+            [ -f "$SRC/index.html" ] || { echo "::error::ZIP 안에 index.html이 없습니다"; exit 1; }
+            rsync -a --exclude='.git' --exclude='.github' --exclude='__MACOSX' --exclude='README.md' "$SRC"/ _site/
+          else
+            echo "ZIP 없음: 저장소 파일을 그대로 배포"
+            rsync -a --exclude='.git' --exclude='.github' --exclude='_site' --exclude='README.md' --exclude='*.zip' ./ _site/
+          fi
+          ls -la _site
       - name: Upload website
         uses: actions/upload-pages-artifact@v3
         with:
-          path: .
-
+          path: _site
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
