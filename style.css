@@ -117,3 +117,6 @@ button{touch-action:manipulation}
 .colAddBtns{display:grid;grid-template-columns:1fr 2fr;gap:8px}
 .colChk{display:flex;align-items:center;gap:8px;font-size:13px;color:#d6e2ee}.colChk input{width:18px;height:18px}
 .bkBox{margin-top:14px;padding-top:12px;border-top:1px solid #dfe7ee}.bkTitle{font-size:15px;margin:0 0 6px}
+
+/* hidden 속성이 버튼 스타일(display:flex)에 덮어쓰이지 않도록 */
+[hidden]{display:none !important}

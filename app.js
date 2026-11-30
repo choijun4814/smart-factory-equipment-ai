@@ -1,9 +1,9 @@
 import { pipeline, env, AutoTokenizer, CLIPTextModelWithProjection, AutoProcessor, CLIPVisionModelWithProjection, RawImage } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2";
 import Tesseract from "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.esm.min.js";
 
-const BUILD = "0028";
-const VERSION = "1.23.0";
-const BUILD_STAMP = "2026-11-30 21:40 KST";
+const BUILD = "0029";
+const VERSION = "1.24.0";
+const BUILD_STAMP = "2026-11-30 18:27 KST";
 const MODEL_ID = "onnx-community/mobilenet_v2_0.35_96";
 const CLIP_MODEL_ID = "Xenova/clip-vit-base-patch32";
 const SETTINGS_KEY = "sfea_settings";
