@@ -1,9 +1,9 @@
 import { pipeline, env, AutoTokenizer, CLIPTextModelWithProjection, AutoProcessor, CLIPVisionModelWithProjection, RawImage } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2";
 import Tesseract from "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.esm.min.js";
 
-const BUILD = "0023";
-const VERSION = "1.18.0";
-const BUILD_STAMP = "2026-11-30 17:37 KST";
+const BUILD = "0028";
+const VERSION = "1.23.0";
+const BUILD_STAMP = "2026-11-30 21:40 KST";
 const MODEL_ID = "onnx-community/mobilenet_v2_0.35_96";
 const CLIP_MODEL_ID = "Xenova/clip-vit-base-patch32";
 const SETTINGS_KEY = "sfea_settings";
@@ -606,6 +606,7 @@ const dbPut=rec=>dbTx("readwrite",st=>st.put(rec));
 const dbAll=()=>dbTx("readonly",st=>st.getAll());
 const dbClear=()=>dbTx("readwrite",st=>st.clear());
 async function refreshDatasetInfo(){
+  if(typeof refreshStorageInfo==="function")refreshStorageInfo();
   const el=$("datasetInfo");if(!el)return;
   try{const rows=await dbAll();const boxes=rows.reduce((n,r)=>n+r.parts.length,0);
     const names=new Set();rows.forEach(r=>r.parts.forEach(p=>names.add(p.label)));
@@ -918,6 +919,27 @@ $("guideClose").onclick=()=>{setSetting("skipGuide",$("guideSkip").checked);guid
 $("guideStart").onclick=()=>{setSetting("skipGuide",$("guideSkip").checked);const f=guideThen;guideThen=null;guide.close();f?.();};
 
 
+/* ---------- 썸네일 (목록을 가볍게: 긴 변 240px) ---------- */
+const THUMB_MAX=240;
+function thumbFromCanvas(src){const sc=Math.min(1,THUMB_MAX/Math.max(src.width,src.height));const c=document.createElement("canvas");c.width=Math.max(1,Math.round(src.width*sc));c.height=Math.max(1,Math.round(src.height*sc));c.getContext("2d").drawImage(src,0,0,c.width,c.height);return new Promise(r=>c.toBlob(r,"image/jpeg",0.7));}
+async function makeThumb(blob){const bmp=await createImageBitmap(blob);const t=await thumbFromBitmap(bmp);bmp.close&&bmp.close();return t;}
+function thumbFromBitmap(bmp){const sc=Math.min(1,THUMB_MAX/Math.max(bmp.width,bmp.height));const c=document.createElement("canvas");c.width=Math.max(1,Math.round(bmp.width*sc));c.height=Math.max(1,Math.round(bmp.height*sc));c.getContext("2d").drawImage(bmp,0,0,c.width,c.height);return new Promise(r=>c.toBlob(r,"image/jpeg",0.7));}
+
+/* ---------- 선명도 판정 (라플라시안 분산) · 흐린 사진 자동 건너뛰기 ---------- */
+const COL_BLUR_MIN=35; // 이 값보다 낮으면 흐린 사진으로 보고 저장하지 않음
+function sharpnessOf(src){
+  const sc=Math.min(1,480/Math.max(src.width,src.height));
+  const w=Math.max(8,Math.round(src.width*sc)),h=Math.max(8,Math.round(src.height*sc));
+  const c=document.createElement("canvas");c.width=w;c.height=h;
+  const x=c.getContext("2d",{willReadFrequently:true});x.drawImage(src,0,0,w,h);
+  const d=x.getImageData(0,0,w,h).data,g=new Float32Array(w*h);
+  for(let i=0;i<w*h;i++)g[i]=.299*d[i*4]+.587*d[i*4+1]+.114*d[i*4+2];
+  let l1=0,l2=0,n=0;
+  for(let y=1;y<h-1;y++)for(let xx=1;xx<w-1;xx++){const i=y*w+xx,l=4*g[i]-g[i-1]-g[i+1]-g[i-w]-g[i+w];l1+=l;l2+=l*l;n++;}
+  return l2/n-(l1/n)**2;
+}
+let colSkipped=0;
+
 /* ---------- 촬영 수집 모드 (설비 목록 → 선택 → 연속 촬영 → 학습데이터 저장) ---------- */
 const col=$("collectDialog"),LIST_KEY="sfea_equip_list",COL_RES=1920; // 촬영 해상도 고정(긴 변 1920px)
 let colStream=null,colLast=null,colSel=null,colCounts={};
@@ -948,6 +970,7 @@ async function colStart(){
   if(!navigator.mediaDevices?.getUserMedia){alert("이 브라우저는 카메라 직접 촬영을 지원하지 않습니다. HTTPS 주소에서 Chrome으로 열어 주세요.");return;}
   col.showModal();colMsg("카메라 준비 중…");
   colSel=settings.colSel||null;$("colAddBox").hidden=getList().length>0;colRefresh();
+  $("colBlurChk").checked=settings.colBlur!==false;colSkipped=0;
   try{
     colStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"},width:{ideal:COL_RES},height:{ideal:Math.round(COL_RES*0.75)}},audio:false});
     const v=$("colVideo");v.srcObject=colStream;await v.play().catch(()=>{});colMsg("");$("colShot").disabled=false;
@@ -959,17 +982,23 @@ async function colShoot(){
   if(!it){colMsg("위 목록에서 촬영할 설비 항목을 먼저 선택해 주세요.");return;}
   const sc=Math.min(1,COL_RES/Math.max(v.videoWidth,v.videoHeight));
   const cv=document.createElement("canvas");cv.width=Math.round(v.videoWidth*sc);cv.height=Math.round(v.videoHeight*sc);cv.getContext("2d").drawImage(v,0,0,cv.width,cv.height);
+  if($("colBlurChk").checked){
+    const sh=sharpnessOf(cv);
+    if(sh<COL_BLUR_MIN){colSkipped++;navigator.vibrate?.([20,40,20]);colMsg(`흐려서 건너뜀 (선명도 ${Math.round(sh)}/${COL_BLUR_MIN} · 누적 ${colSkipped}장) · 초점을 맞춰 다시 찍어 주세요`);return;}
+  }
   const blob=await new Promise(r=>cv.toBlob(r,"image/jpeg",0.92));if(!blob)return;
+  const thumb=await thumbFromCanvas(cv);
   const d=new Date(),p=n=>String(n).padStart(2,"0");
   try{
-    await dbPut({blob,parts:[],major:it.major||"",minor:it.minor,equip:it.equip||"",unlabeled:true,fileName:`capture_${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}_${Math.floor(Math.random()*900+100)}.jpg`,createdAt:d.toISOString()});
+    await dbPut({blob,thumb,parts:[],major:it.major||"",minor:it.minor,equip:it.equip||"",unlabeled:true,fileName:`capture_${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}_${Math.floor(Math.random()*900+100)}.jpg`,createdAt:d.toISOString()});
     navigator.vibrate?.(30);colMsg("✔ 저장됨");setTimeout(()=>colMsg(""),600);
     await colRefresh();refreshDatasetInfo();
   }catch{colMsg("저장 실패: 저장 공간을 확인해 주세요.");}
 }
 function colAddItem(it){const l=getList();if(l.some(x=>itemKey(x)===itemKey(it)))return false;l.push(it);saveList(l);return true;}
 $("colMajor").oninput=()=>{const m=TAXONOMY[$("colMajor").value.trim()]||[...new Set(Object.values(TAXONOMY).flat())];$("dlMinor").innerHTML=m.map(x=>`<option value="${escapeHtml(x)}">`).join("");};
-$("colAddBtn").onclick=()=>{$("colAddBox").hidden=!$("colAddBox").hidden;};
+$("colAddBtn").onclick=()=>{$("colAddBox").hidden=!$("colAddBox").hidden;if(!$("colAddBox").hidden)$("colMinor").focus();};
+$("colAddCancel").onclick=()=>{$("colAddBox").hidden=true;};
 $("colAddOk").onclick=()=>{
   const it={major:$("colMajor").value.trim(),minor:$("colMinor").value.trim(),equip:$("colEquip").value.trim()};
   if(!it.minor){colMsg("소분류(예: 노말펌프)를 입력해 주세요.");return;}
@@ -986,6 +1015,7 @@ $("colDelBtn").onclick=()=>{
   if(!confirm(`목록에서 '${it.minor}' 항목을 삭제할까요? (이미 찍은 사진은 유지됩니다)`))return;
   saveList(l.filter(i=>itemKey(i)!==colSel));colSel=null;setSetting("colSel","");renderColList();
 };
+$("colBlurChk").onchange=()=>setSetting("colBlur",$("colBlurChk").checked);
 $("collectOpen").onclick=colStart;
 $("colShot").onclick=colShoot;
 $("colClose").onclick=()=>{colStop();col.close();};
@@ -999,6 +1029,131 @@ $("dsLoadBtn").onclick=async()=>{
   for(const r of rows){if(files.length>=MAX_FILES)break;const f=new File([r.blob],r.fileName,{type:"image/jpeg",lastModified:new Date(r.createdAt).getTime()});if(known.has(fileKey(f)))continue;files.push(f);presetCls.set(f.name,{major:r.major||"",minor:r.minor||"",equip:r.equip||""});add++;}
   renderPreviews();notice(`촬영 사진 ${add}장을 분석 목록에 불러왔습니다. 촬영 때 고른 분류가 결과 카드에 미리 입력됩니다. 분석 후 박스·이름을 확인하고 '학습데이터에 담기'를 누르세요.`);
   scrollTo({top:0,behavior:"smooth"});
+};
+
+/* ---------- 저장된 사진 목록 (전체 보기 · 항목별 필터 · 크게 보기 · 삭제) ---------- */
+const gal=$("galDialog");let galUrls=[],galTok=0;
+function galRevoke(){galUrls.forEach(u=>URL.revokeObjectURL(u));galUrls=[];}
+async function galRender(){
+  const rows=(await dbAll()).sort((a,b)=>b.id-a.id);
+  const keys=new Map();rows.forEach(r=>{const k=itemKey({major:r.major,minor:r.minor||"(분류 없음)",equip:r.equip});keys.set(k,(keys.get(k)||0)+1);});
+  const sel=$("galFilter"),cur=sel.value||"";
+  sel.innerHTML=`<option value="">전체 (${rows.length}장)</option>`+[...keys].map(([k,n])=>{const [mj,mn,eq]=k.split("|");return `<option value="${escapeHtml(k)}">${escapeHtml((mj?mj+" · ":"")+mn+(eq?" ("+eq+")":""))} — ${n}장</option>`;}).join("");
+  sel.value=keys.has(cur)?cur:"";
+  const f=sel.value,show=f?rows.filter(r=>itemKey({major:r.major,minor:r.minor||"(분류 없음)",equip:r.equip})===f):rows;
+  const tok=++galTok;galRevoke();const grid=$("galGrid");grid.innerHTML="";
+  $("galCount").textContent=`${show.length}장`;
+  if(!show.length){grid.innerHTML='<p class="muted">저장된 사진이 없습니다.</p>';grid.style.display="block";return;}
+  grid.style.display="";
+  const pending=[];
+  for(const r of show){
+    const cell=document.createElement("div");cell.className="galCell";
+    const img=document.createElement("img");img.loading="lazy";img.decoding="async";img.alt=r.fileName||"";
+    if(r.thumb){const u=URL.createObjectURL(r.thumb);galUrls.push(u);img.src=u;}else pending.push([r,img]);
+    img.onclick=()=>{const bu=URL.createObjectURL(r.blob);$("bigImg").src=bu;const d=$("bigDialog");d.onclose=()=>URL.revokeObjectURL(bu);d.showModal();};
+    const bd=document.createElement("span");const lab=!r.unlabeled&&r.parts.length;bd.className="bd"+(lab?" ok":"");bd.textContent=(r.minor||"분류 없음")+" · "+(lab?`박스 ${r.parts.length}`:"미라벨");
+    const x=document.createElement("button");x.type="button";x.className="x";x.textContent="✕";x.setAttribute("aria-label","사진 삭제");
+    x.onclick=async()=>{if(!confirm("이 사진을 삭제할까요?"))return;await dbTx("readwrite",st=>st.delete(r.id));await galRender();refreshDatasetInfo();if(col.open)colRefresh();};
+    cell.append(img,bd,x);grid.append(cell);
+  }
+  // 썸네일이 없는 예전 사진은 하나씩 만들어 저장 (다음부터는 즉시 표시)
+  for(const [r,img] of pending){
+    if(tok!==galTok)return;
+    try{const t=await makeThumb(r.blob);if(tok!==galTok)return;r.thumb=t;await dbPut(r);const u=URL.createObjectURL(t);galUrls.push(u);img.src=u;}catch{}
+  }
+}
+async function galOpen(filterKey){gal.showModal();$("galFilter").value=filterKey||"";await galRender();}
+$("galFilter").onchange=galRender;
+$("galClose").onclick=()=>gal.close();
+gal.addEventListener("close",galRevoke);
+$("colGalBtn").onclick=()=>galOpen(colSel||"");
+$("colThumb").onclick=()=>galOpen(colSel||"");
+$("dsGalBtn").onclick=()=>galOpen("");
+
+/* ---------- 백업 · 복원 · 영구 저장 (데이터 보호) ---------- */
+const bytesMB=n=>(n/1048576).toFixed(n>=104857600?0:1);
+async function refreshStorageInfo(){
+  const el=$("bkInfo");if(!el)return;
+  try{
+    const persisted=navigator.storage?.persisted?await navigator.storage.persisted():false;
+    const est=navigator.storage?.estimate?await navigator.storage.estimate():null;
+    const rows=await dbAll();const mine=rows.reduce((n,r)=>n+(r.blob?r.blob.size:0)+(r.thumb?r.thumb.size:0),0);
+    el.textContent=`사진 데이터 약 ${bytesMB(mine)}MB`+(est&&est.quota?` · 기기 여유 공간 약 ${bytesMB(est.quota-est.usage)}MB`:"")+` · 영구 저장 ${persisted?"✅ 허용됨 (브라우저가 임의로 지우지 않음)":"⚠️ 미허용 (저장 공간이 부족하면 지워질 수 있음)"}`;
+    $("bkPersistBtn").hidden=persisted||!navigator.storage?.persist;
+  }catch{el.textContent="저장 상태를 확인할 수 없습니다.";}
+}
+async function requestPersist(){try{if(navigator.storage?.persist&&!(await navigator.storage.persisted()))await navigator.storage.persist();}catch{}refreshStorageInfo();}
+function downloadBlob(blob,name){const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),4000);}
+async function exportBackup(){
+  const rows=(await dbAll()).sort((a,b)=>a.id-b.id),list=getList();
+  if(!rows.length&&!list.length){alert("백업할 데이터가 없습니다.");return;}
+  const total=rows.reduce((n,r)=>n+(r.blob?r.blob.size:0),0);
+  if(!confirm(`사진 ${rows.length}장(약 ${bytesMB(total)}MB)과 설비 목록 ${list.length}개를 백업 파일로 내보냅니다.${total>600*1048576?"\n\n⚠️ 용량이 커서 폰 메모리가 부족할 수 있습니다. 실패하면 사진이 적을 때 자주 백업해 주세요.":""}\n계속할까요?`))return;
+  const enc=new TextEncoder(),files=[],recs=[];
+  try{
+    for(let i=0;i<rows.length;i++){const r=rows[i],pn=`photos/${String(i+1).padStart(5,"0")}.jpg`;
+      files.push({name:"backup/"+pn,data:new Uint8Array(await r.blob.arrayBuffer())});
+      recs.push({photo:pn,major:r.major||"",minor:r.minor||"",equip:r.equip||"",fileName:r.fileName||"",createdAt:r.createdAt||"",unlabeled:!!r.unlabeled,parts:r.parts||[]});}
+    files.push({name:"backup/records.json",data:enc.encode(JSON.stringify(recs))});
+    files.push({name:"backup/list.json",data:enc.encode(JSON.stringify(list))});
+    files.push({name:"backup/README.txt",data:enc.encode("설비 사진 분석기 전체 백업 파일입니다. 앱의 '백업 불러오기'로 복원하세요.\n")});
+    const d=new Date(),p=n=>String(n).padStart(2,"0");
+    downloadBlob(makeZip(files),`backup_${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}.zip`);
+  }catch(e){alert("백업 실패(메모리 부족일 수 있음): "+(e.message||e));}
+}
+function readZip(buf){
+  const dv=new DataView(buf),u8=new Uint8Array(buf),td=new TextDecoder();let e=-1;
+  for(let i=buf.byteLength-22;i>=Math.max(0,buf.byteLength-65557);i--){if(dv.getUint32(i,true)===0x06054b50){e=i;break;}}
+  if(e<0)throw new Error("ZIP 파일이 아닙니다.");
+  const n=dv.getUint16(e+10,true);let p=dv.getUint32(e+16,true);const out=new Map();
+  for(let k=0;k<n;k++){
+    if(dv.getUint32(p,true)!==0x02014b50)throw new Error("ZIP 파일이 손상되었습니다.");
+    const method=dv.getUint16(p+10,true),csz=dv.getUint32(p+20,true),nl=dv.getUint16(p+28,true),xl=dv.getUint16(p+30,true),cl=dv.getUint16(p+32,true),off=dv.getUint32(p+42,true);
+    const name=td.decode(u8.subarray(p+46,p+46+nl));
+    if(method!==0)throw new Error("압축된 ZIP은 지원하지 않습니다. 이 앱에서 만든 백업 파일만 불러올 수 있습니다.");
+    const st=off+30+dv.getUint16(off+26,true)+dv.getUint16(off+28,true);
+    out.set(name,u8.subarray(st,st+csz));p+=46+nl+xl+cl;
+  }
+  return out;
+}
+async function importBackup(file){
+  try{
+    const z=readZip(await file.arrayBuffer()),td=new TextDecoder();
+    const rj=z.get("backup/records.json");if(!rj)throw new Error("이 앱의 백업 파일이 아닙니다.");
+    const recs=JSON.parse(td.decode(rj)),lj=z.get("backup/list.json"),list=lj?JSON.parse(td.decode(lj)):[];
+    const have=new Set((await dbAll()).map(r=>(r.fileName||"")+"|"+(r.createdAt||"")));
+    let add=0,dup=0,li=0;
+    for(const r of recs){
+      const key=(r.fileName||"")+"|"+(r.createdAt||"");if(have.has(key)){dup++;continue;}
+      const ph=z.get("backup/"+r.photo);if(!ph)continue;
+      await dbPut({blob:new Blob([ph],{type:"image/jpeg"}),parts:r.parts||[],major:r.major||"",minor:r.minor||"",equip:r.equip||"",unlabeled:!!r.unlabeled,fileName:r.fileName,createdAt:r.createdAt});
+      have.add(key);add++;
+    }
+    for(const it of list)if(it&&it.minor&&colAddItem({major:it.major||"",minor:it.minor,equip:it.equip||""}))li++;
+    alert(`복원 완료: 사진 ${add}장 추가, 이미 있던 사진 ${dup}장 건너뜀, 목록 ${li}개 추가`);
+    refreshDatasetInfo();refreshStorageInfo();if(col.open)colRefresh();
+  }catch(e){alert("불러오기 실패: "+(e.message||e));}
+}
+$("bkExportBtn").onclick=exportBackup;
+$("bkImportBtn").onclick=()=>$("bkFile").click();
+$("bkFile").onchange=e=>{const f=e.target.files[0];e.target.value="";if(f)importBackup(f);};
+$("bkPersistBtn").onclick=async()=>{await requestPersist();const ok=navigator.storage?.persisted&&await navigator.storage.persisted();if(!ok)alert("브라우저가 영구 저장을 허용하지 않았습니다. 홈 화면에 앱을 설치하면 허용될 가능성이 높아집니다. 그동안은 백업을 자주 내보내 주세요.");};
+requestPersist();
+
+/* ---------- 새 버전 확인 (사진 데이터는 건드리지 않고 앱 캐시만 갱신) ---------- */
+$("updBtn").onclick=async()=>{
+  const b=$("updBtn");b.disabled=true;b.textContent="확인 중…";
+  try{
+    const r=await fetch("./version.json?t="+Date.now(),{cache:"no-store"});const v=await r.json();
+    if(String(v.build)===String(BUILD)){alert(`이미 최신 버전입니다. (BUILD ${BUILD})`);}
+    else{
+      if(!confirm(`새 버전(BUILD ${v.build})이 있습니다. 지금 갱신할까요?\n(저장된 사진과 목록은 지워지지 않습니다)`)){return;}
+      try{const regs=await navigator.serviceWorker.getRegistrations();for(const g of regs)await g.unregister();}catch{}
+      try{const ks=await caches.keys();for(const k of ks)if(k.startsWith("sfea-"))await caches.delete(k);}catch{}
+      location.reload();return;
+    }
+  }catch(e){alert("서버에서 버전 정보를 가져오지 못했습니다. 인터넷 연결을 확인해 주세요.\n(서버가 아직 이전 버전이면 GitHub의 Actions 탭에서 배포가 끝났는지 확인하세요.)");}
+  finally{b.disabled=false;b.textContent="🔄 새 버전 확인";}
 };
 
 /* ---------- 앱 설치 ---------- */

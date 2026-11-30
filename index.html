@@ -16,7 +16,7 @@
 <body>
 <header class="top">
   <div class="brand"><div class="logo">SF</div><div><b>설비 사진 분석기</b><small>SMART FACTORY EQUIPMENT AI</small></div></div>
-  <div class="build" id="buildTag">BUILD 0023</div>
+  <div class="build" id="buildTag">BUILD 0028</div>
 </header>
 <main>
   <section class="intro">
@@ -33,21 +33,22 @@
   </section>
 
   <section class="panel collectPanel">
-    <h2>📸 학습용 사진 촬영 (수집 모드)</h2>
-    <p class="muted">설비 종류를 한 번 정하고 연속으로 촬영하면 사진이 바로 학습데이터에 쌓입니다.</p>
-    <button type="button" id="collectOpen" class="pickButton cameraPick">📸 촬영 수집 시작</button>
+    <h2>📸 사진 촬영</h2>
+    <p class="muted">설비 목록에서 항목을 고르고 연속으로 촬영하면 사진이 바로 저장됩니다. 촬영은 여기서만 합니다.</p>
+    <button type="button" id="collectOpen" class="pickButton cameraPick">📸 촬영 시작</button>
   </section>
 
   <section class="panel">
-    <h2>1. 설비 사진 선택</h2>
+    <h2>1. 사진 분석 · 라벨링</h2>
     <div class="pickButtons">
-      <button type="button" id="cameraBtn" class="pickButton cameraPick">📷 카메라로 촬영</button>
+      <button type="button" id="cameraBtn" class="pickButton cameraPick" hidden>📷 카메라로 촬영</button>
+      <button type="button" id="dsLoadBtn" class="pickButton cameraPick">🏷️ 촬영한 사진 불러오기 (미라벨)</button>
       <label class="pickButton galleryPick" for="galleryInput" role="button">🖼️ 갤러리에서 사진 선택</label>
     </div>
     <input id="cameraInput" type="file" accept="image/*" capture="environment" hidden>
     <input id="galleryInput" type="file" accept="image/*" multiple hidden>
     <div id="notice" class="notice" role="status" hidden></div>
-    <p class="pickerHint">갤러리 버튼을 누르면 사진 앱 또는 파일 선택 화면이 열립니다. 여러 장 선택도 가능합니다.</p>
+    <p class="pickerHint">찍어 둔 사진을 불러와 분석하고, 부품 박스와 이름을 확인해 학습데이터로 만듭니다. 갤러리에서 다른 사진을 골라도 됩니다(여러 장 가능).</p>
     <button type="button" id="guideBtn" class="textButton guideLink">📋 명판 촬영 요령 보기</button>
     <details class="settings">
       <summary>분석 모델 설정</summary>
@@ -87,9 +88,15 @@
   <section class="panel">
     <div class="sectionHead"><h2>4. 학습데이터 (YOLO)</h2></div>
     <p id="datasetInfo" class="muted">확인 중…</p>
-    <div class="actions"><button id="dsExportBtn" class="primary" type="button">📦 ZIP 내보내기</button><button id="dsClearBtn" class="secondary" type="button">담은 데이터 삭제</button></div>
-    <div class="actions"><button id="dsLoadBtn" class="secondary" type="button">🏷️ 촬영 사진을 분석·라벨링 목록으로 불러오기</button></div>
+    <div class="actions"><button id="dsGalBtn" class="secondary" type="button">🖼 저장된 사진 목록 보기</button><button id="dsExportBtn" class="primary" type="button">📦 ZIP 내보내기</button><button id="dsClearBtn" class="secondary" type="button">담은 데이터 삭제</button></div>
     <p class="muted">ZIP 안에 사진(.jpg)·박스 라벨(.txt)·classes.txt·meta.csv(대분류/소분류/설비명)가 들어갑니다. Colab 노트북(train_yolo_colab.ipynb)에 그대로 올리면 됩니다.</p>
+    <div class="bkBox">
+      <h3 class="bkTitle">💾 데이터 보호</h3>
+      <p id="bkInfo" class="muted">저장 상태 확인 중…</p>
+      <div class="actions"><button id="bkExportBtn" class="primary" type="button">💾 전체 백업 내보내기</button><button id="bkImportBtn" class="secondary" type="button">📥 백업 불러오기</button><button id="bkPersistBtn" class="secondary" type="button" hidden>🔒 지우지 않도록 요청</button></div>
+      <p class="muted">백업 파일(.zip)에는 사진·박스·설비 목록이 모두 들어 있어, 폰을 바꾸거나 데이터가 지워져도 복원할 수 있습니다. 사진이 어느 정도 쌓일 때마다 내보내 두세요. (학습용 ZIP과는 별개입니다)</p>
+      <input id="bkFile" type="file" accept=".zip,application/zip" hidden>
+    </div>
     <datalist id="dlMajor"></datalist><datalist id="dlMinor"></datalist>
   </section>
 
@@ -105,26 +112,32 @@
     </ul>
   </section>
 </main>
-<footer>무료 정적 웹앱 · 로컬 기록 저장 · <span id="versionText">v1.18.0</span></footer>
+<footer>무료 정적 웹앱 · 로컬 기록 저장 · <button type="button" id="updBtn" class="textButton">🔄 새 버전 확인</button> · <span id="versionText">v1.23.0</span></footer>
 <dialog id="collectDialog" class="collectDialog">
   <div class="colTop"><b>촬영 수집</b><span id="colCount" class="muted">0장</span><button type="button" id="colClose" class="small">닫기</button></div>
   <div class="colForm">
     <div id="colList" class="colList"></div>
-    <div class="colAdd"><button type="button" id="colAddBtn" class="small">＋ 새 항목</button><button type="button" id="colDefBtn" class="small">기본 목록 채우기</button><button type="button" id="colDelBtn" class="small">선택 삭제</button></div>
+    <div class="colAdd"><button type="button" id="colAddBtn" class="small">＋ 새 항목</button><button type="button" id="colDefBtn" class="small">기본 목록 채우기</button><button type="button" id="colDelBtn" class="small">선택 삭제</button><button type="button" id="colGalBtn" class="small">🖼 사진 목록</button></div>
+  </div>
+  <div class="colView"><video id="colVideo" playsinline muted autoplay></video>
     <div id="colAddBox" class="colAddBox" hidden>
       <input id="colMajor" type="text" list="dlMajor" placeholder="대분류 (예: 폐수처리설비)" autocomplete="off">
       <input id="colMinor" type="text" list="dlMinor" placeholder="소분류 (예: 노말펌프)" autocomplete="off">
       <input id="colEquip" type="text" placeholder="설비명/태그번호 (선택, 예: P-101)" autocomplete="off">
-      <button type="button" id="colAddOk" class="primary">목록에 추가</button>
-    </div>
-  </div>
-  <div class="colView"><video id="colVideo" playsinline muted autoplay></video><div id="colMsg" class="colMsg"></div></div>
+      <div class="colAddBtns"><button type="button" id="colAddCancel" class="secondary">취소</button><button type="button" id="colAddOk" class="primary">목록에 추가</button></div>
+    </div><div id="colMsg" class="colMsg"></div></div>
   <div class="colBar">
     <div id="colThumb" class="colThumb"></div>
     <button type="button" id="colShot" class="shutter" aria-label="촬영"></button>
     <button type="button" id="colUndo" class="small">↩ 마지막 삭제</button>
   </div>
+  <label class="colChk"><input type="checkbox" id="colBlurChk" checked> 흐린 사진 자동 건너뛰기 (저장 안 함)</label>
   <p class="muted colHint">같은 설비를 가까이·멀리·여러 각도로 많이 찍을수록 좋습니다. 찍은 사진은 이 기기에 저장됩니다.</p>
+</dialog>
+<dialog id="galDialog" class="galDialog">
+  <div class="galTop"><b>저장된 사진</b><span id="galCount" class="muted"></span><button type="button" id="galClose" class="small">닫기</button></div>
+  <select id="galFilter" aria-label="항목별 보기"></select>
+  <div id="galGrid" class="galGrid"></div>
 </dialog>
 <dialog id="addDialog" class="addDialog"><h2>부품 직접 추가</h2><p id="addHint" class="muted"></p><canvas id="addCanvas"></canvas><input id="addName" type="text" placeholder="부품 이름 직접 입력 (아래 목록 대신 사용 가능)" autocomplete="off"><select id="addSel"></select><div class="actions"><button type="button" id="addCancel" class="secondary">취소</button><button type="button" id="addOk" class="primary">추가</button></div></dialog>
 <dialog id="bigDialog" class="bigDialog"><img id="bigImg" alt="분석 결과 크게 보기"><div class="bigBar"><button type="button" id="bigZoomOut" class="secondary">－</button><button type="button" id="bigZoomIn" class="secondary">＋</button><button type="button" id="bigClose" class="primary">닫기</button></div></dialog>
