@@ -1,8 +1,8 @@
-import { pipeline, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2";
+import { pipeline, env, AutoTokenizer, CLIPTextModelWithProjection, AutoProcessor, CLIPVisionModelWithProjection, RawImage } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2";
 import Tesseract from "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.esm.min.js";
 
-const BUILD = "0010";
-const VERSION = "1.4.1";
+const BUILD = "0011";
+const VERSION = "1.5.0";
 const BUILD_STAMP = "2026-11-30 KST";
 const MODEL_ID = "onnx-community/mobilenet_v2_0.35_96";
 const CLIP_MODEL_ID = "Xenova/clip-vit-base-patch32";
@@ -134,6 +134,7 @@ const EQUIP=[
   {ko:"명판·라벨",en:"an equipment nameplate label",g:null},
   {ko:"사람",en:"a person",g:null},{ko:"풍경",en:"outdoor scenery",g:null},{ko:"서류",en:"a paper document",g:null}
 ];
+function normRows(a,n,D){const o=new Float32Array(n*D);for(let i=0;i<n;i++){let q=0;for(let k=0;k<D;k++)q+=a[i*D+k]**2;q=Math.sqrt(q)||1;for(let k=0;k<D;k++)o[i*D+k]=a[i*D+k]/q;}return o;}
 const classifiers={};
 function progressCb(p){
   if(p.status==="progress"&&Number.isFinite(p.progress)) setStatus(`AI 모델 다운로드 중… ${Math.round(p.progress)}%`,Math.round(p.progress)*.25);
@@ -142,10 +143,28 @@ function progressCb(p){
 async function loadClassifier(){
   env.allowLocalModels=false;env.allowRemoteModels=true;
   if(settings.model==="clip"){
+    const meta=l=>({label:l.ko,g:l.g,t:l.t,d:l.d,m:l.m});
+    try{ // 빠른 방식: 후보 문장 임베딩을 1회만 계산하고 이미지 조각마다 재사용
+      const opt={dtype:"q8",progress_callback:progressCb};
+      const tok=await AutoTokenizer.from_pretrained(CLIP_MODEL_ID);
+      const tm=await CLIPTextModelWithProjection.from_pretrained(CLIP_MODEL_ID,opt);
+      const proc=await AutoProcessor.from_pretrained(CLIP_MODEL_ID);
+      const vm=await CLIPVisionModelWithProjection.from_pretrained(CLIP_MODEL_ID,opt);
+      const {text_embeds}=await tm(tok(ALL.map(l=>`a photo of ${l.en}.`),{padding:true,truncation:true}));
+      const D=text_embeds.dims[1],T=normRows(text_embeds.data,ALL.length,D);
+      const fn=async url=>{
+        const {image_embeds}=await vm(await proc(await RawImage.read(url)));
+        const v=normRows(image_embeds.data,1,D);
+        const lg=ALL.map((_,i)=>{let sum=0;for(let k=0;k<D;k++)sum+=v[k]*T[i*D+k];return sum*100;});
+        const mx=Math.max(...lg),ex=lg.map(z=>Math.exp(z-mx)),tot=ex.reduce((p,q)=>p+q,0);
+        return ALL.map((l,i)=>({...meta(l),score:ex[i]/tot})).sort((p,q)=>q.score-p.score).slice(0,8);
+      };
+      fn.fast=true;return fn;
+    }catch(e){console.warn("CLIP 빠른 방식 실패, 파이프라인으로 대체",e);}
     const p=await pipeline("zero-shot-image-classification",CLIP_MODEL_ID,{progress_callback:progressCb});
-    const en=EQUIP.map(e=>e.en);
-    return async url=>(await p(url,en,{hypothesis_template:"a photo of {}."})).slice(0,5).map(x=>{
-      const e=EQUIP.find(q=>q.en===x.label);return {label:e?e.ko:x.label,score:x.score,g:e?e.g:null};
+    const en=ALL.map(l=>l.en);
+    return async url=>(await p(url,en,{hypothesis_template:"a photo of {}."})).slice(0,8).map(x=>{
+      const l=ALL.find(q=>q.en===x.label);return l?{...meta(l),score:x.score}:{label:x.label,score:x.score};
     });
   }
   if(settings.model==="custom"){
@@ -224,7 +243,7 @@ function equipmentHints(labels,text){
     labels.forEach(l=>{if(l.g===gi)hits+=l.score*3;});
     if(hits>bestScore&&hits>=0.45){best=g;bestScore=hits;}
   });
-  return best?{name:best.name,desc:best.desc,maint:best.maint}:{
+  return best?{name:best.name,desc:best.desc,maint:best.maint,gi:GROUPS.indexOf(best)}:{gi:null,
     name:"설비 종류 추가 확인 필요",
     desc:"일반 이미지 분류 결과만으로 설비 종류를 확정하기 어렵습니다. 전체 설비 사진과 명판 근접 사진을 함께 확인하세요.",
     maint:"제조사·모델·정격 사양을 확인한 뒤 해당 매뉴얼의 점검 주기를 따르세요."
@@ -254,48 +273,110 @@ const EQUIP_DESC={
   "명판·라벨":"제조사·모델·정격 사양이 적힌 판입니다. 가까이 찍으면 OCR로 읽을 수 있습니다."
 };
 const NON_EQUIP=new Set(["사람","풍경","서류"]);
+// [이름, 영문 프롬프트, 설명, 점검, 설비그룹(GROUPS 인덱스), 종류('' 부위 / 'w' 상태 이상)]
+const PARTS=[
+["펌프 케이싱","a pump casing volute housing","임펠러를 감싸 유체를 모아 토출구로 보내는 몸체입니다.","균열, 누설, 부식, 도장 상태를 확인하세요.",0,""],
+["임펠러","a pump impeller","회전하며 유체에 에너지를 주는 날개 부품입니다.","마모, 침식, 이물 끼임, 진동을 확인하세요.",0,""],
+["펌프 축","a rotating pump shaft","모터의 회전을 임펠러에 전달하는 축입니다.","휨, 마모, 축 슬리브 상태를 확인하세요.",0,""],
+["커플링","a shaft coupling between motor and pump","모터 축과 펌프 축을 연결해 동력을 전달합니다.","정렬, 고무 요소 마모, 볼트 체결을 확인하세요.",0,""],
+["커플링 가드","a coupling guard cover","회전부 접촉을 막는 보호 덮개입니다.","변형·탈락 없이 고정됐는지 확인하세요.",0,""],
+["베어링 하우징","a bearing housing","축을 지지하는 베어링을 감싸는 부위입니다.","과열, 소음, 윤활유 양과 누유를 확인하세요.",0,""],
+["메커니컬 실·패킹","a mechanical seal or gland packing stuffing box","축이 케이싱을 통과하는 곳의 누설을 막는 실링부입니다.","누설량, 마모, 과열을 확인하세요.",0,""],
+["흡입·토출 플랜지","a pipe flange on a pump suction or discharge","펌프와 배관을 볼트로 연결하는 접합부입니다.","볼트 체결, 가스켓 누설을 확인하세요.",0,""],
+["급유구·오일 게이지","an oil level sight glass or oil filler cap","윤활유 주입구와 유량 확인창입니다.","유량과 오일 색(탁함, 수분)을 확인하세요.",0,""],
+["드레인 플러그","a drain plug","내부 액체를 배출하는 마개입니다.","누설과 체결 상태를 확인하세요.",0,""],
+["펌프 베이스·받침대","a steel base plate or pedestal under machinery","펌프와 모터를 바닥에 고정하는 받침대입니다.","균열, 부식, 앵커 볼트 풀림을 확인하세요.",0,""],
+["전동기 본체","an electric motor body with cooling fins","전기를 회전력으로 바꾸는 모터의 몸체입니다.","표면 온도, 진동, 소음을 확인하세요.",0,""],
+["모터 냉각팬 커버","a motor fan cover","모터 뒤쪽 냉각팬을 보호하며 공기를 통과시킵니다.","먼지 막힘, 변형을 확인하세요.",0,""],
+["단자함","a motor terminal box junction box","전원선을 모터에 연결하는 함입니다.","덮개 밀폐, 케이블 인입부, 단자 변색을 확인하세요.",2,""],
+["게이트·글로브 밸브","a gate valve or globe valve with handwheel","핸들을 돌려 유로를 열고 닫는 밸브입니다.","스템 누설, 핸들 작동, 패킹 상태를 확인하세요.",1,""],
+["볼 밸브","a ball valve with lever handle","레버를 90도 돌려 개폐하는 밸브입니다.","누설, 레버 작동, 개폐 위치를 확인하세요.",1,""],
+["체크 밸브","a check valve","유체가 한 방향으로만 흐르게 하는 밸브입니다.","역류, 소음, 누설을 확인하세요.",1,""],
+["스트레이너","a pipe strainer filter","유체 속 이물질을 걸러내는 필터입니다.","막힘, 차압, 청소 주기를 확인하세요.",1,""],
+["압력계","a pressure gauge dial","내부 압력을 표시하는 계기입니다.","지침 위치, 유리 파손, 교정 시기를 확인하세요.",1,""],
+["배관","an industrial pipe","유체를 이송하는 관입니다.","부식, 누설, 지지대 상태를 확인하세요.",1,""],
+["배관 플랜지 이음","a bolted pipe flange joint","배관을 볼트로 연결하는 접합부입니다.","볼트 체결, 가스켓 누설을 확인하세요.",1,""],
+["엘보·티 피팅","a pipe elbow or tee fitting","배관의 방향을 바꾸거나 분기하는 연결 부품입니다.","누설과 부식을 확인하세요.",1,""],
+["유량계·계측기","a flow meter or instrument on a pipe","유량 등을 측정하는 기기입니다.","표시값, 배선, 설치 상태를 확인하세요.",1,""],
+["배관 지지대","a pipe support bracket","배관의 무게와 진동을 받치는 지지대입니다.","풀림, 부식, 처짐을 확인하세요.",1,""],
+["감속기","a gearbox speed reducer","회전 속도를 낮추고 힘을 키우는 장치입니다.","오일 누유, 소음, 과열을 확인하세요.",3,""],
+["풀리·벨트","a pulley with drive belt","벨트로 동력을 전달하는 부품입니다.","장력, 균열, 정렬을 확인하세요.",3,""],
+["체인·스프로킷","a chain and sprocket","체인으로 동력을 전달하는 부품입니다.","늘어짐, 마모, 급유를 확인하세요.",3,""],
+["베어링","a rolling bearing","회전축을 지지하고 마찰을 줄이는 부품입니다.","소음, 발열, 그리스 상태를 확인하세요.",3,""],
+["제어반 도어","an electrical control cabinet door","제어 기기가 들어 있는 함의 문입니다.","밀폐, 잠금, 내부 먼지·습기를 확인하세요.",2,""],
+["푸시버튼·스위치","an industrial push button or selector switch","설비 기동·정지를 조작하는 부품입니다.","파손, 표시 문구, 동작을 확인하세요.",2,""],
+["전선·케이블","electrical cables and wires","전원·신호를 전달하는 선입니다.","피복 손상, 열화, 고정 상태를 확인하세요.",2,""],
+["전선관·케이블 트레이","an electrical conduit or cable tray","케이블을 보호하고 정리하는 관·받침입니다.","파손, 부식, 고정 상태를 확인하세요.",2,""],
+["컨베이어 롤러","a conveyor roller","제품을 굴려 이송하는 롤러입니다.","회전 걸림, 마모, 베어링 소음을 확인하세요.",4,""],
+["로봇 팔 관절","an industrial robot arm joint","로봇 팔을 움직이는 회전 관절입니다.","누유, 케이블 손상, 이상 소음을 확인하세요.",5,""],
+["스핀들·공구","a machine tool spindle with cutting tool","공구를 고속 회전시켜 가공하는 부위입니다.","진동, 공구 마모, 냉각수 상태를 확인하세요.",6,""],
+["탱크 맨홀·노즐","a tank manhole or nozzle","탱크 내부 출입구와 배관 연결구입니다.","볼트 체결, 가스켓 누설, 부식을 확인하세요.",7,""],
+["안전밸브","a safety relief valve","설정 압력을 넘으면 자동으로 배출하는 밸브입니다.","검사 기한, 누설, 배출구 막힘을 확인하세요.",7,""],
+["공압·유압 호스","a hydraulic or pneumatic hose","압축 공기·작동유를 전달하는 호스입니다.","균열, 부풀음, 접속부 누설을 확인하세요.",8,""],
+["솔레노이드 밸브","a solenoid valve","전기 신호로 공압·유압 유로를 전환하는 밸브입니다.","코일 발열, 누설, 배선 상태를 확인하세요.",8,""],
+["볼트·너트","a hex bolt and nut","부품을 체결하는 부품입니다.","풀림, 녹, 나사산 노출, 풀림 방지 표시선을 확인하세요.",null,""],
+["스터드·나사산","a threaded stud rod","양쪽에 나사산이 있는 체결 막대입니다.","나사산 손상과 부식을 확인하세요.",null,""],
+["가스켓·실링부","a gasket sealing joint","접합면 누설을 막는 부분입니다.","삐져나옴, 경화, 누설 흔적을 확인하세요.",null,""],
+["용접부","a weld seam","금속을 접합한 부분입니다.","균열, 기공, 부식을 확인하세요.",null,""],
+["안내·경고 표지","a safety warning label sticker","주의·방향·안전 정보를 알려주는 표지입니다.","훼손·탈락 없이 읽히는지 확인하세요.",null,""],
+["사다리·난간","a ladder or handrail on industrial equipment","작업자 접근과 추락 방지용 구조물입니다.","변형, 부식, 고정 상태를 확인하세요.",null,""],
+["누유·누수 흔적","oil or water leaking and pooled liquid","액체가 새어 나온 흔적입니다.","새는 위치를 찾아 원인(실, 가스켓, 균열)을 확인하세요.",null,"w"],
+["녹·부식","rust and corrosion on metal","금속 표면이 산화·부식된 부분입니다.","부식 범위와 깊이를 확인하고 도장·교체를 검토하세요.",null,"w"],
+["오일 얼룩·오염","oil stain and dirty grease buildup","오일·그리스·먼지가 쌓인 부분입니다.","누유 여부를 확인하고 청소 후 재점검하세요.",null,"w"],
+["균열·파손","a crack or broken damaged part","부품이 갈라지거나 깨진 부분입니다.","사용 가능 여부를 판단하고 교체를 검토하세요.",null,"w"],
+["도장 벗겨짐","peeling paint","도장이 벗겨진 부분입니다.","부식 진행 여부를 확인하고 재도장을 검토하세요.",null,"w"]
+];
+// CLIP 후보 전체: 설비(e) + 부위(p) + 상태 이상(w) + 설비 아님(n)
+const ALL=[
+  ...EQUIP.map(e=>({ko:e.ko,en:e.en,g:e.g,t:NON_EQUIP.has(e.ko)?"n":"e",d:EQUIP_DESC[e.ko]||"",m:""})),
+  ...PARTS.map(([ko,en,d,m,g,t])=>({ko,en,d,m,g,t:t||"p"}))
+];
 const posName=(x,y)=>((y<.38?"위쪽":y>.62?"아래쪽":"")+" "+(x<.38?"왼쪽":x>.62?"오른쪽":"")).trim()||"중앙";
 async function findParts(blob,classifier,top,index,total){
   const isClip=settings.model==="clip";
   const cands=[];
   const add=(l,x,y)=>{
     if(!l)return;
-    if(isClip?(NON_EQUIP.has(l.label)||l.score<0.28):l.score<0.15)return;
-    cands.push({label:l.label,score:l.score,x,y,g:l.g});
+    if(isClip?l.score<0.12:l.score<0.15)return;
+    cands.push({label:l.label,score:l.score,x,y,g:l.g,t:l.t,d:l.d,m:l.m});
   };
   if(isClip&&settings.parts){
     const bmp=await createImageBitmap(blob);
-    const cs=[.22,.5,.78],regions=[];
-    for(const cy of cs)for(const cx of cs)regions.push([cx,cy,.46]); // 3x3 겹치는 영역
+    const grids=classifier.fast?[[4,.34],[3,.5]]:[[3,.46]]; // 빠른 방식이면 더 촘촘히
+    const regions=[];
+    for(const [n,sz] of grids){
+      const pos=Array.from({length:n},(_,i)=>sz/2+i*(1-sz)/(n-1));
+      for(const cy of pos)for(const cx of pos)regions.push([cx,cy,sz]);
+    }
     for(let i=0;i<regions.length;i++){
       const [cx,cy,sz]=regions[i];
-      setStatus(`${index+1}/${total} 부위 분석 중… (${i+1}/${regions.length})`,ocrBase+ocrSpan);
+      setStatus(`${index+1}/${total} 세부 부위 분석 중… (${i+1}/${regions.length})`,ocrBase+ocrSpan);
       try{
         const w=bmp.width*sz,h=bmp.height*sz,k=Math.min(1,320/Math.max(w,h));
         const c=document.createElement("canvas");c.width=Math.max(8,Math.round(w*k));c.height=Math.max(8,Math.round(h*k));
         c.getContext("2d").drawImage(bmp,cx*bmp.width-w/2,cy*bmp.height-h/2,w,h,0,0,c.width,c.height);
         const bl=await new Promise(r=>c.toBlob(r,"image/jpeg",0.9));
         const u=URL.createObjectURL(bl);
-        try{const r=await classifier(u);add(r[0],cx,cy);}finally{URL.revokeObjectURL(u);}
+        try{const r=await classifier(u);add(r.find(l=>l.t==="p"||l.t==="w"),cx,cy);}finally{URL.revokeObjectURL(u);}
       }catch{}
     }
     bmp.close?.();
-  }
-  if(!cands.length) add(top[0],.5,.5);
+  }else if(!isClip) add(top[0],.5,.5);
+  if(!cands.length&&top[0]&&top[0].t!=="n") cands.push({label:top[0].label,score:top[0].score,x:.5,y:.5,g:top[0].g,t:top[0].t,d:top[0].d,m:top[0].m});
   cands.sort((a,b)=>b.score-a.score);
   const picked=[];
   for(const c of cands){
-    if(picked.length>=6)break;
+    if(picked.length>=10)break;
     if(picked.filter(p=>p.label===c.label).length>=2)continue;
-    if(picked.some(p=>p.label===c.label&&Math.hypot(p.x-c.x,p.y-c.y)<.35))continue;
+    if(picked.some(p=>Math.hypot(p.x-c.x,p.y-c.y)<(p.label===c.label?.3:.1)))continue;
     picked.push(c);
   }
   return picked.map((p,i)=>({...p,n:i+1}));
 }
-function drawArrow(x,x1,y1,x2,y2,fs){
+function drawArrow(x,x1,y1,x2,y2,fs,color="#ffd400"){
   const ang=Math.atan2(y2-y1,x2-x1),hl=fs*.9;
   const ex=x2-Math.cos(ang)*fs*.35,ey=y2-Math.sin(ang)*fs*.35;
-  for(const [col,lw] of [["rgba(0,0,0,.75)",fs*.34],["#ffd400",fs*.18]]){
+  for(const [col,lw] of [["rgba(0,0,0,.75)",fs*.34],[color,fs*.18]]){
     x.strokeStyle=col;x.fillStyle=col;x.lineWidth=lw;x.lineCap="round";x.lineJoin="round";
     x.beginPath();x.moveTo(x1,y1);x.lineTo(ex,ey);x.stroke();
     x.beginPath();x.moveTo(ex,ey);
@@ -308,7 +389,7 @@ async function drawAnnotated(blob,parts){
   const W=Math.min(1000,bmp.width),H=Math.round(bmp.height*W/bmp.width);
   const c=document.createElement("canvas");c.width=W;c.height=H;
   const x=c.getContext("2d");x.drawImage(bmp,0,0,W,H);bmp.close?.();
-  const fs=Math.max(16,Math.round(W*.042)),pad=Math.round(fs*.45),bh=fs+pad*2;
+  const fs=Math.max(15,Math.round(W*(parts.length>6?.034:.042))),pad=Math.round(fs*.45),bh=fs+pad*2;
   x.font=`700 ${fs}px "Noto Sans KR",system-ui,sans-serif`;x.textBaseline="middle";
   const items=parts.map(p=>({...p,tx:p.x*W,ty:p.y*H,text:`${p.n}. ${p.label}`})).sort((a,b)=>a.ty-b.ty);
   const used={L:[],R:[]};
@@ -320,10 +401,11 @@ async function drawAnnotated(blob,parts){
   }
   for(const it of items){
     const ax=it.side==="L"?it.bx+it.w:it.bx,ay=it.by+bh/2;
-    drawArrow(x,ax,ay,it.tx,it.ty,fs);
+    const col=it.t==="w"?"#ff5252":"#ffd400";
+    drawArrow(x,ax,ay,it.tx,it.ty,fs,col);
     x.fillStyle="#fff";x.strokeStyle="#10243a";x.lineWidth=3;
     x.beginPath();x.arc(it.tx,it.ty,fs*.3,0,7);x.fill();x.stroke();
-    x.fillStyle="rgba(16,36,58,.92)";x.strokeStyle="#ffd400";x.lineWidth=2.5;
+    x.fillStyle="rgba(16,36,58,.92)";x.strokeStyle=col;x.lineWidth=2.5;
     x.fillRect(it.bx,it.by,it.w,bh);x.strokeRect(it.bx,it.by,it.w,bh);
     x.fillStyle="#fff";x.fillText(it.text,it.bx+pad,it.by+bh/2+1);
   }
@@ -379,17 +461,29 @@ async function analyzeOne(file,index,total,classifier){
     +labels.map(x=>`<span class="tag">${escapeHtml(x.label)} ${Math.round(x.score*100)}%</span>`).join("");
   card.append(title);
 
-  // 3) 부위별 명칭·설명
+  // 3) 부위별 상세 명칭·설명
   if(parts.length){
-    const h=document.createElement("h4");h.textContent="부위별 명칭 · 설명";card.append(h);
+    const h=document.createElement("h4");h.textContent=`부위별 상세 명칭 · 설명 (${parts.length}곳)`;card.append(h);
     const ul=document.createElement("ul");ul.className="partList";
     ul.innerHTML=parts.map(p=>{
       const g=p.g!=null?GROUPS[p.g]:null;
-      const desc=EQUIP_DESC[p.label]||(g?g.desc:"");
-      return `<li><b>${p.n}. ${escapeHtml(p.label)}</b> <span class="muted">${Math.round(p.score*100)}% · ${posName(p.x,p.y)}</span>`
-        +(desc?`<p>${escapeHtml(desc)}</p>`:"")+(g?`<p><b>점검:</b> ${escapeHtml(g.maint)}</p>`:"")+`</li>`;
+      const desc=p.d||EQUIP_DESC[p.label]||(g?g.desc:"");
+      const chk=p.m||(g?g.maint:"");
+      return `<li class="${p.t==="w"?"warnItem":""}"><b>${p.n}. ${escapeHtml(p.label)}</b> <span class="muted">${Math.round(p.score*100)}% · ${posName(p.x,p.y)}${p.t==="w"?" · 상태 이상 후보":""}</span>`
+        +(desc?`<p>${escapeHtml(desc)}</p>`:"")+(chk?`<p><b>점검:</b> ${escapeHtml(chk)}</p>`:"")+`</li>`;
     }).join("");
     card.append(ul);
+  }
+  // 3-2) 이 설비의 일반 구성 부위(참고)
+  if(hints.gi!=null){
+    const seen=new Set(parts.map(p=>p.label));
+    const ref=ALL.filter(l=>l.t==="p"&&l.g===hints.gi);
+    if(ref.length){
+      const det=document.createElement("details");det.className="refParts";
+      det.innerHTML=`<summary>${escapeHtml(hints.name)} 일반 구성 부위 보기 (${ref.length})</summary><ul class="partList">`
+        +ref.map(l=>`<li><b>${seen.has(l.ko)?"✓ ":""}${escapeHtml(l.ko)}</b><p>${escapeHtml(l.d)}</p><p><b>점검:</b> ${escapeHtml(l.m)}</p></li>`).join("")+`</ul>`;
+      card.append(det);
+    }
   }
 
   let html=`<h4>설비 정보 참고</h4><p>${escapeHtml(hints.desc)}</p><p><b>점검 참고:</b> ${escapeHtml(hints.maint)}</p>`;

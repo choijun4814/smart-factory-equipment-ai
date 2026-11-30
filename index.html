@@ -16,7 +16,7 @@
 <body>
 <header class="top">
   <div class="brand"><div class="logo">SF</div><div><b>설비 사진 분석기</b><small>SMART FACTORY EQUIPMENT AI</small></div></div>
-  <div class="build" id="buildTag">BUILD 0010</div>
+  <div class="build" id="buildTag">BUILD 0011</div>
 </header>
 <main>
   <section class="intro">
@@ -52,7 +52,7 @@
         <option value="custom">직접 입력 · Hugging Face 모델 ID</option>
       </select>
       <input id="customModel" type="text" placeholder="예: 계정명/모델명 (ONNX 이미지 분류)" autocapitalize="off" autocomplete="off" hidden>
-      <label class="guideSkip"><input type="checkbox" id="partsToggle"> 부위별 화살표 표시 (CLIP 전용 · 사진당 시간이 더 걸림)</label>
+      <label class="guideSkip"><input type="checkbox" id="partsToggle"> 세부 부위 화살표 표시 (CLIP 전용 · 사진당 시간이 더 걸림)</label>
       <p class="muted">모델은 최초 1회 다운로드 후 기기에 저장됩니다. 직접 입력은 transformers.js용 ONNX 이미지 분류 모델만 가능합니다.</p>
     </details>
     <div id="fileCount" class="muted fileCount"></div>
@@ -87,7 +87,7 @@
     </ul>
   </section>
 </main>
-<footer>무료 정적 웹앱 · 로컬 기록 저장 · <span id="versionText">v1.4.1</span></footer>
+<footer>무료 정적 웹앱 · 로컬 기록 저장 · <span id="versionText">v1.5.0</span></footer>
 <dialog id="bigDialog" class="bigDialog"><img id="bigImg" alt="분석 결과 크게 보기"><button type="button" id="bigClose" class="primary">닫기</button></dialog>
 <dialog id="guideDialog" class="guideDialog">
   <h2>명판 촬영 요령</h2>
