@@ -24,11 +24,13 @@ jobs:
       - name: Prepare site (ZIP 파일이 있으면 압축을 풀어 배포)
         run: |
           mkdir _site
+          # 저장소 맨 위(루트)에 올린 .zip 중 이름순 마지막(가장 최신 BUILD) 파일을 사용
           ZIP=$(ls -1 ./*.zip 2>/dev/null | sort -V | tail -n 1 || true)
           if [ -n "$ZIP" ]; then
             echo "ZIP 배포: $ZIP"
             mkdir _unz
             unzip -q -o "$ZIP" -d _unz
+            # ZIP 안에 폴더가 하나만 있으면 그 폴더 안쪽을 사이트 루트로 사용
             SRC=_unz
             if [ ! -f _unz/index.html ] && [ "$(ls -A1 _unz | wc -l)" = "1" ] && [ -d "_unz/$(ls -A1 _unz)" ]; then
               SRC="_unz/$(ls -A1 _unz)"
@@ -40,6 +42,21 @@ jobs:
             rsync -a --exclude='.git' --exclude='.github' --exclude='_site' --exclude='README.md' --exclude='*.zip' ./ _site/
           fi
           ls -la _site
+      - name: Stamp build time (KST, 배포 시각 자동 기록)
+        env:
+          TZ: Asia/Seoul
+        run: |
+          STAMP=$(date '+%Y-%m-%d %H:%M')
+          echo "빌드 시각: $STAMP KST"
+          sed -i "s/const BUILD_STAMP = \"[^\"]*\"/const BUILD_STAMP = \"$STAMP KST\"/" _site/app.js
+          grep -n "const BUILD_STAMP" _site/app.js
+          STAMP="$STAMP" python3 - <<'PY'
+          import json, os
+          p = "_site/version.json"
+          v = json.load(open(p, encoding="utf-8"))
+          v["date"] = os.environ["STAMP"]
+          json.dump(v, open(p, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+          PY
       - name: Upload website
         uses: actions/upload-pages-artifact@v3
         with:
