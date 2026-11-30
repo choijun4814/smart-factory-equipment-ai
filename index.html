@@ -16,7 +16,7 @@
 <body>
 <header class="top">
   <div class="brand"><div class="logo">SF</div><div><b>설비 사진 분석기</b><small>SMART FACTORY EQUIPMENT AI</small></div></div>
-  <div class="build" id="buildTag">BUILD 0020</div>
+  <div class="build" id="buildTag">BUILD 0023</div>
 </header>
 <main>
   <section class="intro">
@@ -105,13 +105,18 @@
     </ul>
   </section>
 </main>
-<footer>무료 정적 웹앱 · 로컬 기록 저장 · <span id="versionText">v1.15.0</span></footer>
+<footer>무료 정적 웹앱 · 로컬 기록 저장 · <span id="versionText">v1.18.0</span></footer>
 <dialog id="collectDialog" class="collectDialog">
   <div class="colTop"><b>촬영 수집</b><span id="colCount" class="muted">0장</span><button type="button" id="colClose" class="small">닫기</button></div>
   <div class="colForm">
-    <input id="colMajor" type="text" list="dlMajor" placeholder="대분류 (예: 폐수처리설비)" autocomplete="off">
-    <input id="colMinor" type="text" list="dlMinor" placeholder="소분류 (예: 노말펌프)" autocomplete="off">
-    <input id="colEquip" type="text" placeholder="설비명/태그번호 (선택)" autocomplete="off">
+    <div id="colList" class="colList"></div>
+    <div class="colAdd"><button type="button" id="colAddBtn" class="small">＋ 새 항목</button><button type="button" id="colDefBtn" class="small">기본 목록 채우기</button><button type="button" id="colDelBtn" class="small">선택 삭제</button></div>
+    <div id="colAddBox" class="colAddBox" hidden>
+      <input id="colMajor" type="text" list="dlMajor" placeholder="대분류 (예: 폐수처리설비)" autocomplete="off">
+      <input id="colMinor" type="text" list="dlMinor" placeholder="소분류 (예: 노말펌프)" autocomplete="off">
+      <input id="colEquip" type="text" placeholder="설비명/태그번호 (선택, 예: P-101)" autocomplete="off">
+      <button type="button" id="colAddOk" class="primary">목록에 추가</button>
+    </div>
   </div>
   <div class="colView"><video id="colVideo" playsinline muted autoplay></video><div id="colMsg" class="colMsg"></div></div>
   <div class="colBar">

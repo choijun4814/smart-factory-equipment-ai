@@ -89,3 +89,12 @@ button{touch-action:manipulation}
 .shutter{width:72px;height:72px;border-radius:50%;border:5px solid #fff;background:#e5484d;flex:none}
 .shutter:active{transform:scale(.92)}.shutter:disabled{opacity:.4}
 .colHint{font-size:12px;margin:0}
+
+.colList{display:flex;flex-wrap:wrap;gap:6px;max-height:24vh;overflow:auto}
+.colList .it{padding:8px 11px;border-radius:18px;border:1px solid #35506b;background:#152638;color:#fff;font-size:13px}
+.colList .it.on{background:#1b8a61;border-color:#7fe0b4;font-weight:700}
+.colList .it small{opacity:.8;margin-left:4px}
+.colAdd{display:flex;gap:6px;flex-wrap:wrap}
+.colAddBox{display:grid;gap:6px}.colAddBox input{padding:9px;border-radius:8px;border:1px solid #35506b;background:#152638;color:#fff;font-size:14px}
+.colTop select{padding:5px 6px;border-radius:8px;border:1px solid #35506b;background:#152638;color:#fff;font-size:12px}
+.colTop .muted{font-size:12px}

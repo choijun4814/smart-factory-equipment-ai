@@ -1,8 +1,8 @@
 import { pipeline, env, AutoTokenizer, CLIPTextModelWithProjection, AutoProcessor, CLIPVisionModelWithProjection, RawImage } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2";
 import Tesseract from "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.esm.min.js";
 
-const BUILD = "0020";
-const VERSION = "1.15.0";
+const BUILD = "0023";
+const VERSION = "1.18.0";
 const BUILD_STAMP = "2026-11-30 17:37 KST";
 const MODEL_ID = "onnx-community/mobilenet_v2_0.35_96";
 const CLIP_MODEL_ID = "Xenova/clip-vit-base-patch32";
@@ -771,6 +771,7 @@ async function analyzeOne(file,index,total,classifier){
   inMajor.oninput=()=>{cls.major=inMajor.value;fillMinorList();};
   inMajor.onfocus=fillMinorList;inMinor.onfocus=fillMinorList;
   inMinor.oninput=()=>{cls.minor=inMinor.value;refreshTmpl();};
+  {const pr=presetCls.get(file.name);if(pr){cls.major=pr.major;cls.minor=pr.minor;cls.equip=pr.equip;inMajor.value=pr.major;inMinor.value=pr.minor;inEquip.value=pr.equip;refreshTmpl();}}
   inEquip.oninput=()=>{cls.equip=inEquip.value;};
   if(hints&&hints.name&&hints.gi!=null){aiChip.append(mkChip(`AI 제안 소분류: ${hints.name} (누르면 적용)`,()=>{inMinor.value=hints.name;cls.minor=hints.name;refreshTmpl();},"ai"));}
   let savedId=null;
@@ -917,35 +918,74 @@ $("guideClose").onclick=()=>{setSetting("skipGuide",$("guideSkip").checked);guid
 $("guideStart").onclick=()=>{setSetting("skipGuide",$("guideSkip").checked);const f=guideThen;guideThen=null;guide.close();f?.();};
 
 
-/* ---------- 촬영 수집 모드 (연속 촬영 → 학습데이터에 바로 저장) ---------- */
-const col=$("collectDialog");let colStream=null,colLast=null,colN=0;
+/* ---------- 촬영 수집 모드 (설비 목록 → 선택 → 연속 촬영 → 학습데이터 저장) ---------- */
+const col=$("collectDialog"),LIST_KEY="sfea_equip_list",COL_RES=1920; // 촬영 해상도 고정(긴 변 1920px)
+let colStream=null,colLast=null,colSel=null,colCounts={};
+const presetCls=new Map();
 const colMsg=m=>{$("colMsg").textContent=m||"";};
-async function colRefresh(){try{const r=(await dbAll()).filter(x=>x.unlabeled);colN=r.length;$("colCount").textContent=`미라벨 ${r.length}장`;const l=r.sort((a,b)=>b.id-a.id)[0];colLast=l?l.id:null;const t=$("colThumb");if(t.dataset.u)URL.revokeObjectURL(t.dataset.u);if(l){const u=URL.createObjectURL(l.blob);t.dataset.u=u;t.style.backgroundImage=`url(${u})`;}else{t.dataset.u="";t.style.backgroundImage="";}}catch{}}
+function getList(){try{const l=JSON.parse(localStorage.getItem(LIST_KEY)||"[]");return Array.isArray(l)?l:[];}catch{return[];}}
+function saveList(l){try{localStorage.setItem(LIST_KEY,JSON.stringify(l));}catch{}}
+const itemKey=i=>`${i.major||""}|${i.minor}|${i.equip||""}`;
+function renderColList(){
+  const box=$("colList"),list=getList();box.innerHTML="";
+  if(!list.length){box.innerHTML='<span class="muted">목록이 비었습니다. "＋ 새 항목"이나 "기본 목록 채우기"로 먼저 만들어 주세요.</span>';return;}
+  list.forEach(i=>{const b=document.createElement("button");b.type="button";const k=itemKey(i);b.className="it"+(k===colSel?" on":"");
+    b.innerHTML=`${escapeHtml((i.major?i.major+" · ":"")+i.minor+(i.equip?" ("+i.equip+")":""))}<small>${colCounts[k]||0}장</small>`;
+    b.onclick=()=>{colSel=k;setSetting("colSel",k);renderColList();colMsg("");};box.append(b);});
+}
+async function colRefresh(){
+  try{const rows=await dbAll();colCounts={};rows.forEach(r=>{if(r.minor){const k=itemKey(r);colCounts[k]=(colCounts[k]||0)+1;}});
+    const un=rows.filter(x=>x.unlabeled).sort((a,b)=>b.id-a.id);colLast=un[0]?un[0].id:null;
+    const mb=rows.reduce((n,r)=>n+(r.blob?r.blob.size:0),0)/1048576;
+    $("colCount").textContent=`${un.length}장 · ${mb.toFixed(0)}MB`;
+    const t=$("colThumb");if(t.dataset.u)URL.revokeObjectURL(t.dataset.u);
+    if(un[0]){const u=URL.createObjectURL(un[0].blob);t.dataset.u=u;t.style.backgroundImage=`url(${u})`;}else{t.dataset.u="";t.style.backgroundImage="";}
+  }catch{}
+  renderColList();
+}
+function colStop(){if(colStream){colStream.getTracks().forEach(t=>t.stop());colStream=null;}$("colVideo").srcObject=null;}
 async function colStart(){
   if(!navigator.mediaDevices?.getUserMedia){alert("이 브라우저는 카메라 직접 촬영을 지원하지 않습니다. HTTPS 주소에서 Chrome으로 열어 주세요.");return;}
   col.showModal();colMsg("카메라 준비 중…");
+  colSel=settings.colSel||null;$("colAddBox").hidden=getList().length>0;colRefresh();
   try{
-    colStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"},width:{ideal:2560},height:{ideal:1920}},audio:false});
+    colStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"},width:{ideal:COL_RES},height:{ideal:Math.round(COL_RES*0.75)}},audio:false});
     const v=$("colVideo");v.srcObject=colStream;await v.play().catch(()=>{});colMsg("");$("colShot").disabled=false;
-  }catch(e){colMsg("카메라를 열 수 없습니다: 브라우저의 카메라 권한을 허용해 주세요.");$("colShot").disabled=true;}
-  const dm=$("colMajor"),dn=$("colMinor"),de=$("colEquip");dm.value=settings.colMajor||"";dn.value=settings.colMinor||"";de.value=settings.colEquip||"";
-  colRefresh();
+  }catch{colMsg("카메라를 열 수 없습니다: 브라우저의 카메라 권한을 허용해 주세요.");$("colShot").disabled=true;}
 }
-function colStop(){if(colStream){colStream.getTracks().forEach(t=>t.stop());colStream=null;}$("colVideo").srcObject=null;}
 async function colShoot(){
   const v=$("colVideo");if(!v.videoWidth)return;
-  const major=$("colMajor").value.trim(),minor=$("colMinor").value.trim(),equip=$("colEquip").value.trim();
-  if(!minor){colMsg("소분류(예: 노말펌프)를 먼저 입력해 주세요.");$("colMinor").focus();return;}
-  setSetting("colMajor",major);setSetting("colMinor",minor);setSetting("colEquip",equip);
-  const cv=document.createElement("canvas");cv.width=v.videoWidth;cv.height=v.videoHeight;cv.getContext("2d").drawImage(v,0,0);
+  const it=getList().find(i=>itemKey(i)===colSel);
+  if(!it){colMsg("위 목록에서 촬영할 설비 항목을 먼저 선택해 주세요.");return;}
+  const sc=Math.min(1,COL_RES/Math.max(v.videoWidth,v.videoHeight));
+  const cv=document.createElement("canvas");cv.width=Math.round(v.videoWidth*sc);cv.height=Math.round(v.videoHeight*sc);cv.getContext("2d").drawImage(v,0,0,cv.width,cv.height);
   const blob=await new Promise(r=>cv.toBlob(r,"image/jpeg",0.92));if(!blob)return;
   const d=new Date(),p=n=>String(n).padStart(2,"0");
   try{
-    await dbPut({blob,parts:[],major,minor,equip,unlabeled:true,fileName:`capture_${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.jpg`,createdAt:d.toISOString()});
-    navigator.vibrate?.(30);colMsg("✔ 저장됨");setTimeout(()=>colMsg(""),700);
+    await dbPut({blob,parts:[],major:it.major||"",minor:it.minor,equip:it.equip||"",unlabeled:true,fileName:`capture_${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}_${Math.floor(Math.random()*900+100)}.jpg`,createdAt:d.toISOString()});
+    navigator.vibrate?.(30);colMsg("✔ 저장됨");setTimeout(()=>colMsg(""),600);
     await colRefresh();refreshDatasetInfo();
   }catch{colMsg("저장 실패: 저장 공간을 확인해 주세요.");}
 }
+function colAddItem(it){const l=getList();if(l.some(x=>itemKey(x)===itemKey(it)))return false;l.push(it);saveList(l);return true;}
+$("colMajor").oninput=()=>{const m=TAXONOMY[$("colMajor").value.trim()]||[...new Set(Object.values(TAXONOMY).flat())];$("dlMinor").innerHTML=m.map(x=>`<option value="${escapeHtml(x)}">`).join("");};
+$("colAddBtn").onclick=()=>{$("colAddBox").hidden=!$("colAddBox").hidden;};
+$("colAddOk").onclick=()=>{
+  const it={major:$("colMajor").value.trim(),minor:$("colMinor").value.trim(),equip:$("colEquip").value.trim()};
+  if(!it.minor){colMsg("소분류(예: 노말펌프)를 입력해 주세요.");return;}
+  if(!colAddItem(it))colMsg("이미 목록에 있는 항목입니다.");else colMsg("");
+  colSel=itemKey(it);setSetting("colSel",colSel);$("colMinor").value="";$("colEquip").value="";$("colAddBox").hidden=true;renderColList();
+};
+$("colDefBtn").onclick=()=>{
+  if(!confirm("기본 분류 체계의 모든 항목을 목록에 추가할까요? (이미 있는 항목은 건너뜁니다)"))return;
+  let n=0;for(const [major,minors] of Object.entries(TAXONOMY))for(const minor of minors)if(colAddItem({major,minor,equip:""}))n++;
+  colMsg(`${n}개 항목을 추가했습니다.`);renderColList();
+};
+$("colDelBtn").onclick=()=>{
+  const l=getList(),it=l.find(i=>itemKey(i)===colSel);if(!it){colMsg("삭제할 항목을 먼저 선택해 주세요.");return;}
+  if(!confirm(`목록에서 '${it.minor}' 항목을 삭제할까요? (이미 찍은 사진은 유지됩니다)`))return;
+  saveList(l.filter(i=>itemKey(i)!==colSel));colSel=null;setSetting("colSel","");renderColList();
+};
 $("collectOpen").onclick=colStart;
 $("colShot").onclick=colShoot;
 $("colClose").onclick=()=>{colStop();col.close();};
@@ -956,8 +996,8 @@ $("dsLoadBtn").onclick=async()=>{
   const rows=(await dbAll()).filter(r=>r.unlabeled);
   if(!rows.length){alert("불러올 미라벨 촬영 사진이 없습니다.");return;}
   const known=new Set(files.map(fileKey));let add=0;
-  for(const r of rows){if(files.length>=MAX_FILES)break;const f=new File([r.blob],r.fileName,{type:"image/jpeg",lastModified:new Date(r.createdAt).getTime()});if(known.has(fileKey(f)))continue;files.push(f);add++;}
-  renderPreviews();notice(`촬영 사진 ${add}장을 분석 목록에 불러왔습니다. 분석 후 박스·이름을 확인하고 '학습데이터에 담기'를 누르면 라벨된 데이터가 됩니다.`);
+  for(const r of rows){if(files.length>=MAX_FILES)break;const f=new File([r.blob],r.fileName,{type:"image/jpeg",lastModified:new Date(r.createdAt).getTime()});if(known.has(fileKey(f)))continue;files.push(f);presetCls.set(f.name,{major:r.major||"",minor:r.minor||"",equip:r.equip||""});add++;}
+  renderPreviews();notice(`촬영 사진 ${add}장을 분석 목록에 불러왔습니다. 촬영 때 고른 분류가 결과 카드에 미리 입력됩니다. 분석 후 박스·이름을 확인하고 '학습데이터에 담기'를 누르세요.`);
   scrollTo({top:0,behavior:"smooth"});
 };
 

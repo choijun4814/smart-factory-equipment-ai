@@ -1,5 +1,5 @@
-const VERSION = "1.15.0";
-const CACHE_NAME = `sfea-build-0020-v${VERSION}`;
+const VERSION = "1.18.0";
+const CACHE_NAME = `sfea-build-0023-v${VERSION}`;
 const CDN_CACHE = "sfea-cdn-v1";
 const CORE = ["./","./index.html","./style.css","./app.js","./manifest.json","./version.json","./icon.svg","./icon-192.png","./icon-512.png","./icon-maskable-512.png"];
 
