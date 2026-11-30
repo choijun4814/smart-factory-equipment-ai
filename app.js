@@ -1,8 +1,8 @@
 import { pipeline, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2";
 import Tesseract from "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.esm.min.js";
 
-const BUILD = "0009";
-const VERSION = "1.4.0";
+const BUILD = "0010";
+const VERSION = "1.4.1";
 const BUILD_STAMP = "2026-11-30 KST";
 const MODEL_ID = "onnx-community/mobilenet_v2_0.35_96";
 const CLIP_MODEL_ID = "Xenova/clip-vit-base-patch32";
@@ -503,20 +503,28 @@ $("diagBtn").onclick=async()=>{
   ok(isSecureContext,"HTTPS 보안 연결");
   const link=document.querySelector('link[rel=manifest]');let m=null;
   try{const r=await fetch(link.href,{cache:"no-store"});ok(r.ok,`manifest 응답 ${r.status}`);m=await r.json();}catch(e){ok(false,`manifest 읽기 실패: ${e.message}`);}
+  let iconFail=false;
   if(m){
     ok(!!(m.name||m.short_name),"앱 이름");ok(!!m.start_url,`start_url: ${m.start_url}`);
     ok(["standalone","fullscreen","minimal-ui"].includes(m.display),`display: ${m.display}`);
     for(const ic of m.icons||[]){
       const src=new URL(ic.src,link.href).href;
+      let st="?";try{st=(await fetch(src,{cache:"no-store"})).status;}catch{st="오류";}
       const info=await new Promise(res=>{const i=new Image();i.onload=()=>res(`${i.naturalWidth}x${i.naturalHeight}`);i.onerror=()=>res(null);i.src=src;});
-      ok(info&&info===ic.sizes,`아이콘 ${ic.sizes} ${ic.purpose||""} → ${info||"불러오기 실패"}`);
+      ok(info&&info===ic.sizes,`아이콘 ${ic.sizes} ${ic.purpose||""} → ${info||"불러오기 실패"} (HTTP ${st}) ${src.split("/").pop()}`);
+      if(!info) iconFail=true;
     }
   }
   if("serviceWorker" in navigator){
-    const reg=await navigator.serviceWorker.getRegistration();
-    ok(!!reg,"서비스워커 등록");ok(!!navigator.serviceWorker.controller,"서비스워커 제어 중 (아니면 한 번 새로고침)");
+    try{
+      await navigator.serviceWorker.register("./sw.js");
+      await Promise.race([navigator.serviceWorker.ready,new Promise((_,j)=>setTimeout(()=>j(new Error("활성화 대기 시간 초과")),4000))]);
+      ok(true,"서비스워커 등록·활성화");
+    }catch(e){ok(false,`서비스워커 실패: ${e.message}`);}
+    ok(!!navigator.serviceWorker.controller,"서비스워커 제어 중 (아니면 한 번 새로고침)");
   }else ok(false,"서비스워커 미지원");
   ok(!!deferredPrompt,"설치 이벤트 수신");
+  if(iconFail) out.push("\n※ 아이콘 파일이 없습니다(404). GitHub 저장소 최상위에 icon-192.png, icon-512.png, icon-maskable-512.png, icon.svg가 올라갔는지 확인하세요.");
   if(!deferredPrompt) out.push("\n※ 위 항목이 모두 ✅인데 이벤트가 없으면: 홈 화면·앱 목록에 '설비분석'이 이미 설치돼 있는지 확인하고 삭제 후 Chrome을 완전히 종료했다가 다시 열어 보세요. 급하면 Chrome 메뉴(⋮) → '설치 및 바로가기 만들기' → '바로가기 만들기'로 홈 화면 아이콘을 만들 수 있습니다.");
   const pre=$("diagOut");pre.hidden=false;pre.textContent=out.join("\n");
 };

@@ -1,10 +1,11 @@
-const VERSION = "1.4.0";
-const CACHE_NAME = `sfea-build-0009-v${VERSION}`;
+const VERSION = "1.4.1";
+const CACHE_NAME = `sfea-build-0010-v${VERSION}`;
 const CDN_CACHE = "sfea-cdn-v1";
-const CORE = ["./","./index.html","./style.css","./app.js","./manifest.json","./version.json","./assets/icon.svg","./assets/icon-192.png","./assets/icon-512.png","./assets/icon-maskable-512.png"];
+const CORE = ["./","./index.html","./style.css","./app.js","./manifest.json","./version.json","./icon.svg","./icon-192.png","./icon-512.png","./icon-maskable-512.png"];
 
 self.addEventListener("install",e=>{
-  e.waitUntil(caches.open(CACHE_NAME).then(c=>c.addAll(CORE)).then(()=>self.skipWaiting()));
+  // 일부 파일이 없어도(404) 서비스워커 설치가 실패하지 않도록 개별 저장
+  e.waitUntil(caches.open(CACHE_NAME).then(c=>Promise.allSettled(CORE.map(u=>c.add(u)))).then(()=>self.skipWaiting()));
 });
 self.addEventListener("activate",e=>{
   e.waitUntil(
