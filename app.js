@@ -1,8 +1,8 @@
 import { pipeline, env, AutoTokenizer, CLIPTextModelWithProjection, AutoProcessor, CLIPVisionModelWithProjection, RawImage } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2";
 import Tesseract from "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.esm.min.js";
 
-const BUILD = "0011";
-const VERSION = "1.5.0";
+const BUILD = "0015";
+const VERSION = "1.9.0";
 const BUILD_STAMP = "2026-11-30 KST";
 const MODEL_ID = "onnx-community/mobilenet_v2_0.35_96";
 const CLIP_MODEL_ID = "Xenova/clip-vit-base-patch32";
@@ -175,6 +175,33 @@ async function loadClassifier(){
   const p=await pipeline("image-classification",MODEL_ID,{progress_callback:progressCb});
   return async url=>await p(url);
 }
+/* ---------- 부품 위치 검출 (OWL-ViT, 박스) ---------- */
+const OWL_ID="Xenova/owlvit-base-patch32";
+let detectorPromise=null;
+function getDetector(){
+  if(!detectorPromise) detectorPromise=(async()=>{
+    env.allowLocalModels=false;env.allowRemoteModels=true;
+    return await pipeline("zero-shot-object-detection",OWL_ID,{progress_callback:progressCb});
+  })().catch(e=>{detectorPromise=null;throw e;});
+  return detectorPromise;
+}
+async function detectBoxes(blob){
+  const det=await getDetector();
+  const items=ALL.filter(l=>l.t==="p"||l.t==="w");
+  const prompts=items.map(l=>l.en);
+  const bmp=await createImageBitmap(blob);const W=bmp.width,H=bmp.height;bmp.close?.();
+  const url=URL.createObjectURL(blob);
+  let out;
+  try{out=await det(url,prompts,{threshold:0.1,percentage:true});}finally{URL.revokeObjectURL(url);}
+  return out.map(o=>{
+    const it=items.find(l=>l.en===o.label);if(!it)return null;
+    let {xmin,ymin,xmax,ymax}=o.box;
+    if(Math.max(xmin,ymin,xmax,ymax)>1.5){xmin/=W;xmax/=W;ymin/=H;ymax/=H;}
+    const cl=v=>Math.min(1,Math.max(0,v));
+    xmin=cl(xmin);xmax=cl(xmax);ymin=cl(ymin);ymax=cl(ymax);
+    return {label:it.ko,score:o.score,x:(xmin+xmax)/2,y:(ymin+ymax)/2,g:it.g,t:it.t,d:it.d,m:it.m,box:[xmin,ymin,xmax,ymax]};
+  }).filter(Boolean);
+}
 function getClassifier(){
   const key=settings.model==="custom"?`custom:${settings.customId}`:settings.model;
   if(!classifiers[key]) classifiers[key]=loadClassifier().catch(e=>{delete classifiers[key];throw e;});
@@ -324,6 +351,10 @@ const PARTS=[
 ["녹·부식","rust and corrosion on metal","금속 표면이 산화·부식된 부분입니다.","부식 범위와 깊이를 확인하고 도장·교체를 검토하세요.",null,"w"],
 ["오일 얼룩·오염","oil stain and dirty grease buildup","오일·그리스·먼지가 쌓인 부분입니다.","누유 여부를 확인하고 청소 후 재점검하세요.",null,"w"],
 ["균열·파손","a crack or broken damaged part","부품이 갈라지거나 깨진 부분입니다.","사용 가능 여부를 판단하고 교체를 검토하세요.",null,"w"],
+["교반기 모터·감속기","a mixer agitator motor mounted on top of a tank","탱크 위에 설치되어 내부 교반 날개를 돌리는 모터입니다.","진동, 소음, 감속기 오일 누유, 고정 볼트를 확인하세요.",7,""],
+["FRP·약품 탱크 본체","a large cylindrical fiberglass FRP chemical storage tank","약품·용액을 저장·혼합하는 원통형 탱크입니다.","균열, 변색, 누액 흔적, 하부 받침 상태를 확인하세요.",7,""],
+["정량(계량) 펌프","a metering dosing pump with motor and gearbox","약품을 일정량씩 주입하는 왕복식 펌프입니다.","토출량, 다이어프램 누설, 오일량, 모터 발열을 확인하세요.",0,""],
+["레벨 게이지·사이트글라스","a level gauge sight glass tube on a tank","탱크 액위를 눈으로 확인하는 관입니다.","오염, 파손, 액위 표시를 확인하세요.",7,""],
 ["도장 벗겨짐","peeling paint","도장이 벗겨진 부분입니다.","부식 진행 여부를 확인하고 재도장을 검토하세요.",null,"w"]
 ];
 // CLIP 후보 전체: 설비(e) + 부위(p) + 상태 이상(w) + 설비 아님(n)
@@ -331,18 +362,35 @@ const ALL=[
   ...EQUIP.map(e=>({ko:e.ko,en:e.en,g:e.g,t:NON_EQUIP.has(e.ko)?"n":"e",d:EQUIP_DESC[e.ko]||"",m:""})),
   ...PARTS.map(([ko,en,d,m,g,t])=>({ko,en,d,m,g,t:t||"p"}))
 ];
+const iou=(a,b)=>{const ix=Math.max(0,Math.min(a[2],b[2])-Math.max(a[0],b[0])),iy=Math.max(0,Math.min(a[3],b[3])-Math.max(a[1],b[1])),i=ix*iy,u=(a[2]-a[0])*(a[3]-a[1])+(b[2]-b[0])*(b[3]-b[1])-i;return u>0?i/u:0;};
 const posName=(x,y)=>((y<.38?"위쪽":y>.62?"아래쪽":"")+" "+(x<.38?"왼쪽":x>.62?"오른쪽":"")).trim()||"중앙";
 async function findParts(blob,classifier,top,index,total){
   const isClip=settings.model==="clip";
   const cands=[];
+  const HIDDEN=new Set(["임펠러","펌프 축","스핀들·공구","메커니컬 실·패킹","베어링 하우징","로봇 팔 관절"]); // 겉에서 잘 안 보이는 내부 부위
+  const MAXN={"사다리·난간":1,"배관":2,"전선관·케이블 트레이":1,"안내·경고 표지":1,"압력계":3,"게이트·글로브 밸브":3};
   const add=(l,x,y)=>{
     if(!l)return;
-    if(isClip?l.score<0.12:l.score<0.15)return;
+    if(isClip?l.score<0.15:l.score<0.15)return;
+    if(HIDDEN.has(l.label)&&l.score<0.45)return; // 내부 부위는 확신이 높을 때만 표시
     cands.push({label:l.label,score:l.score,x,y,g:l.g,t:l.t,d:l.d,m:l.m});
   };
+  let usedOwl=false;
   if(isClip&&settings.parts){
+    try{
+      setStatus(`${index+1}/${total} 부품 위치 검출 중… (OWL-ViT)`,ocrBase+ocrSpan);
+      const bx=await detectBoxes(blob);
+      for(const b of bx){
+        if(HIDDEN.has(b.label)&&b.score<0.3)continue;
+        if(b.score<0.1)continue;
+        cands.push(b);
+      }
+      usedOwl=cands.length>0;
+    }catch(e){console.warn("OWL 검출 실패, 격자 분석으로 대체",e);}
+  }
+  if(isClip&&settings.parts&&!usedOwl){
     const bmp=await createImageBitmap(blob);
-    const grids=classifier.fast?[[4,.34],[3,.5]]:[[3,.46]]; // 빠른 방식이면 더 촘촘히
+    const grids=classifier.fast?[[5,.3],[4,.34],[3,.5],[2,.7]]:[[3,.46]]; // 빠른 방식이면 더 촘촘히
     const regions=[];
     for(const [n,sz] of grids){
       const pos=Array.from({length:n},(_,i)=>sz/2+i*(1-sz)/(n-1));
@@ -366,12 +414,53 @@ async function findParts(blob,classifier,top,index,total){
   cands.sort((a,b)=>b.score-a.score);
   const picked=[];
   for(const c of cands){
-    if(picked.length>=10)break;
-    if(picked.filter(p=>p.label===c.label).length>=2)continue;
-    if(picked.some(p=>Math.hypot(p.x-c.x,p.y-c.y)<(p.label===c.label?.3:.1)))continue;
+    if(picked.length>=12)break;
+    if(picked.filter(p=>p.label===c.label).length>=(MAXN[c.label]||2))continue;
+    if(c.box&&picked.some(p=>p.box&&iou(p.box,c.box)>0.5))continue;
+    if(picked.some(p=>Math.hypot(p.x-c.x,p.y-c.y)<(c.box?(p.label===c.label?.12:.05):(p.label===c.label?.3:.1))))continue;
     picked.push(c);
   }
   return picked.map((p,i)=>({...p,n:i+1}));
+}
+/* ---------- 부품 직접 추가 (사진 위에 박스 그리기) ---------- */
+async function openAddDialog(file,opts,onAdd){
+  const dlg=$("addDialog"),cv=$("addCanvas"),sel=$("addSel"),ctx=cv.getContext("2d");
+  const bmp=await createImageBitmap(file);
+  const W=Math.min(1200,bmp.width),H=Math.round(bmp.height*W/bmp.width);
+  cv.width=W;cv.height=H;
+  const base=document.createElement("canvas");base.width=W;base.height=H;base.getContext("2d").drawImage(bmp,0,0,W,H);bmp.close?.();
+  sel.innerHTML=`<option value="">부품 이름 선택…</option>`+opts.map((l,k)=>`<option value="${k}">${escapeHtml(l.ko)}</option>`).join("");
+  let r=null,st=null;
+  const draw=()=>{ctx.drawImage(base,0,0);if(r){ctx.strokeStyle="#000";ctx.lineWidth=Math.max(6,W*.008);ctx.strokeRect(r[0]*W,r[1]*H,(r[2]-r[0])*W,(r[3]-r[1])*H);ctx.strokeStyle="#ffd400";ctx.lineWidth=Math.max(3,W*.004);ctx.strokeRect(r[0]*W,r[1]*H,(r[2]-r[0])*W,(r[3]-r[1])*H);}};
+  const pt=e=>{const b=cv.getBoundingClientRect();return [Math.min(1,Math.max(0,(e.clientX-b.left)/b.width)),Math.min(1,Math.max(0,(e.clientY-b.top)/b.height))];};
+  cv.onpointerdown=e=>{e.preventDefault();cv.setPointerCapture(e.pointerId);st=pt(e);r=[...st,...st];draw();};
+  cv.onpointermove=e=>{if(!st)return;const p=pt(e);r=[Math.min(st[0],p[0]),Math.min(st[1],p[1]),Math.max(st[0],p[0]),Math.max(st[1],p[1])];draw();};
+  cv.onpointerup=()=>{st=null;};
+  draw();
+  $("addCancel").onclick=()=>dlg.close();
+  $("addOk").onclick=()=>{
+    if(!r||r[2]-r[0]<.01||r[3]-r[1]<.01||sel.value===""){$("addHint").textContent="사진 위를 드래그해 박스를 그리고, 이름을 선택하세요.";return;}
+    const l=opts[+sel.value];
+    onAdd({label:l.ko,score:1,x:(r[0]+r[2])/2,y:(r[1]+r[3])/2,g:l.g,t:l.t,d:l.d,m:l.m,box:[...r],fixed:true});
+    dlg.close();
+  };
+  $("addHint").textContent="사진 위를 손가락으로 드래그해 부품을 감싸는 박스를 그리세요.";
+  dlg.showModal();
+}
+async function exportYolo(file,parts,opts){
+  const base=file.name.replace(/\.[^.]+$/,"").replace(/[^\w가-힣-]+/g,"_");
+  const bmp=await createImageBitmap(file);bmp.close?.();
+  const lines=parts.map(p=>{
+    const k=opts.findIndex(l=>l.ko===p.label);if(k<0)return null;
+    const [a,b,c,d]=p.box||[Math.max(0,p.x-.1),Math.max(0,p.y-.1),Math.min(1,p.x+.1),Math.min(1,p.y+.1)];
+    return `${k} ${((a+c)/2).toFixed(6)} ${((b+d)/2).toFixed(6)} ${(c-a).toFixed(6)} ${(d-b).toFixed(6)}`;
+  }).filter(Boolean);
+  const dl=(blob,name)=>{const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),2000);};
+  dl(file,`${base}.jpg`);
+  await new Promise(r=>setTimeout(r,400));
+  dl(new Blob([lines.join("\n")+"\n"],{type:"text/plain"}),`${base}.txt`);
+  await new Promise(r=>setTimeout(r,400));
+  dl(new Blob([opts.map(l=>l.ko).join("\n")+"\n"],{type:"text/plain"}),"classes.txt");
 }
 function drawArrow(x,x1,y1,x2,y2,fs,color="#ffd400"){
   const ang=Math.atan2(y2-y1,x2-x1),hl=fs*.9;
@@ -386,7 +475,7 @@ function drawArrow(x,x1,y1,x2,y2,fs,color="#ffd400"){
 }
 async function drawAnnotated(blob,parts){
   const bmp=await createImageBitmap(blob);
-  const W=Math.min(1000,bmp.width),H=Math.round(bmp.height*W/bmp.width);
+  const W=Math.min(2400,bmp.width),H=Math.round(bmp.height*W/bmp.width);
   const c=document.createElement("canvas");c.width=W;c.height=H;
   const x=c.getContext("2d");x.drawImage(bmp,0,0,W,H);bmp.close?.();
   const fs=Math.max(15,Math.round(W*(parts.length>6?.034:.042))),pad=Math.round(fs*.45),bh=fs+pad*2;
@@ -398,6 +487,11 @@ async function drawAnnotated(blob,parts){
     let y=Math.min(Math.max(it.ty-bh/2,6),H-bh-6);
     for(const o of used[it.side]) if(y<o+bh+6&&y+bh>o-6) y=o+bh+6;
     it.by=Math.min(y,H-bh-6);it.bx=it.side==="L"?8:W-it.w-8;used[it.side].push(it.by);
+  }
+  for(const it of items){
+    if(it.box){const [a,b,c2,d]=it.box,col=it.t==="w"?"#ff5252":"#ffd400";
+      x.strokeStyle="rgba(0,0,0,.7)";x.lineWidth=fs*.2;x.strokeRect(a*W,b*H,(c2-a)*W,(d-b)*H);
+      x.strokeStyle=col;x.lineWidth=fs*.1;x.strokeRect(a*W,b*H,(c2-a)*W,(d-b)*H);}
   }
   for(const it of items){
     const ax=it.side==="L"?it.bx+it.w:it.bx,ay=it.by+bh/2;
@@ -416,9 +510,14 @@ function openBig(cv){
     const u=URL.createObjectURL(b);$("bigImg").src=u;
     const d=$("bigDialog");d.onclose=()=>URL.revokeObjectURL(u);
     if(d.showModal)d.showModal();
-  },"image/jpeg",.92);
+  },"image/jpeg",.95);
 }
 $("bigClose").onclick=()=>$("bigDialog").close();
+{let z=1;const apply=()=>{$("bigImg").style.width=(z*100)+"%";};
+ $("bigZoomIn").onclick=()=>{z=Math.min(4,z+.5);apply();};
+ $("bigZoomOut").onclick=()=>{z=Math.max(1,z-.5);apply();};
+ $("bigImg").ondblclick=()=>{z=z>1?1:2.5;apply();};
+ $("bigDialog").addEventListener("close",()=>{z=1;apply();});}
 
 /* ---------- 사진 1장 분석 ---------- */
 async function analyzeOne(file,index,total,classifier){
@@ -445,13 +544,14 @@ async function analyzeOne(file,index,total,classifier){
   const card=document.createElement("article");card.className="resultCard";
 
   // 1) 큰 사진 + 화살표 명칭
+  let cvEl=null;
+  const redraw=async()=>{const n=await drawAnnotated(file,parts);n.className="annot";n.title="탭하면 크게 보기";n.onclick=()=>openBig(n);if(cvEl)cvEl.replaceWith(n);cvEl=n;return n;};
   try{
-    const cv=await drawAnnotated(blob,parts);cv.className="annot";cv.title="탭하면 크게 보기";
-    cv.onclick=()=>openBig(cv);card.append(cv);
+    const cv=await redraw();card.append(cv);
     const bar=document.createElement("div");bar.className="annotBar";
     bar.innerHTML=`<span class="muted">${parts.length?"사진을 탭하면 크게 볼 수 있습니다.":"표시할 설비 부위를 찾지 못했습니다."}</span>`;
     const sv=document.createElement("button");sv.type="button";sv.className="small";sv.textContent="이미지 저장";
-    sv.onclick=()=>cv.toBlob(bl=>{const a=document.createElement("a");a.href=URL.createObjectURL(bl);a.download=`설비_${file.name.replace(/\.[^.]+$/,"")}.jpg`;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),1000);},"image/jpeg",.92);
+    sv.onclick=()=>cvEl.toBlob(bl=>{const a=document.createElement("a");a.href=URL.createObjectURL(bl);a.download=`설비_${file.name.replace(/\.[^.]+$/,"")}.jpg`;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),1000);},"image/jpeg",.92);
     bar.append(sv);card.append(bar);
   }catch{}
 
@@ -462,18 +562,37 @@ async function analyzeOne(file,index,total,classifier){
   card.append(title);
 
   // 3) 부위별 상세 명칭·설명
-  if(parts.length){
-    const h=document.createElement("h4");h.textContent=`부위별 상세 명칭 · 설명 (${parts.length}곳)`;card.append(h);
+  const partOpts=ALL.filter(l=>l.t==="p"||l.t==="w");
+  const addBtn=document.createElement("button");addBtn.type="button";addBtn.className="small addPartBtn";addBtn.textContent="＋ 부품 직접 추가 (박스 그리기)";
+  addBtn.onclick=()=>openAddDialog(file,partOpts,async np=>{parts.push(np);await redraw();renderList();});
+  card.append(addBtn);
+  const listBox=document.createElement("div");card.append(listBox);
+  const renderList=()=>{
+    parts.forEach((p,i)=>p.n=i+1);
+    listBox.innerHTML="";
+    if(!parts.length)return;
+    const h=document.createElement("h4");h.textContent=`부위별 상세 명칭 · 설명 (${parts.length}곳) — 틀리면 이름 변경/삭제`;listBox.append(h);
     const ul=document.createElement("ul");ul.className="partList";
-    ul.innerHTML=parts.map(p=>{
+    parts.forEach((p,i)=>{
       const g=p.g!=null?GROUPS[p.g]:null;
       const desc=p.d||EQUIP_DESC[p.label]||(g?g.desc:"");
       const chk=p.m||(g?g.maint:"");
-      return `<li class="${p.t==="w"?"warnItem":""}"><b>${p.n}. ${escapeHtml(p.label)}</b> <span class="muted">${Math.round(p.score*100)}% · ${posName(p.x,p.y)}${p.t==="w"?" · 상태 이상 후보":""}</span>`
-        +(desc?`<p>${escapeHtml(desc)}</p>`:"")+(chk?`<p><b>점검:</b> ${escapeHtml(chk)}</p>`:"")+`</li>`;
-    }).join("");
-    card.append(ul);
-  }
+      const li=document.createElement("li");if(p.t==="w")li.className="warnItem";
+      li.innerHTML=`<b>${p.n}. ${escapeHtml(p.label)}</b>${p.fixed?" ✎":""} <span class="muted">${Math.round(p.score*100)}% · ${posName(p.x,p.y)}${p.t==="w"?" · 상태 이상 후보":""}</span>`
+        +(desc?`<p>${escapeHtml(desc)}</p>`:"")+(chk?`<p><b>점검:</b> ${escapeHtml(chk)}</p>`:"");
+      const row=document.createElement("div");row.className="fixRow";
+      const sel=document.createElement("select");
+      sel.innerHTML=`<option value="">이름 변경…</option>`+partOpts.map((l,k)=>`<option value="${k}">${escapeHtml(l.ko)}</option>`).join("");
+      sel.onchange=async()=>{if(sel.value==="")return;const l=partOpts[+sel.value];Object.assign(p,{label:l.ko,g:l.g,t:l.t,d:l.d,m:l.m,fixed:true});await redraw();renderList();};
+      const del=document.createElement("button");del.type="button";del.className="small";del.textContent="✕ 삭제";
+      del.onclick=async()=>{parts.splice(i,1);await redraw();renderList();};
+      row.append(sel,del);li.append(row);ul.append(li);
+    });
+    listBox.append(ul);
+    const ex=document.createElement("button");ex.type="button";ex.className="small";ex.textContent="📦 학습데이터 저장 (YOLO)";
+    ex.onclick=()=>exportYolo(file,parts,partOpts);listBox.append(ex);
+  };
+  renderList();
   // 3-2) 이 설비의 일반 구성 부위(참고)
   if(hints.gi!=null){
     const seen=new Set(parts.map(p=>p.label));

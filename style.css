@@ -47,3 +47,16 @@ button{touch-action:manipulation}
 .warnItem b{color:#c62828}
 .refParts{margin:10px 0;font-size:12px}
 .refParts summary{cursor:pointer;font-weight:700;color:#176da5;padding:6px 0}
+
+.annot{width:calc(100% + 26px)!important;max-width:none;margin:10px -13px 0!important;border-radius:0!important}
+.bigDialog{touch-action:pan-x pan-y pinch-zoom}
+.bigDialog img{max-width:none;width:100%}
+.bigBar{position:sticky;bottom:0;display:flex;gap:8px;padding:8px 0;background:#000}
+.bigBar .secondary{flex:0 0 56px}
+
+.fixRow{display:flex;gap:8px;margin-top:6px}.fixRow select{flex:1;font:inherit;font-size:12px;padding:7px;border-radius:8px;border:1px solid #c9d5df;background:#fff}
+
+.addDialog{width:100vw;max-width:640px;max-height:100dvh;margin:auto;padding:12px;border:0;border-radius:12px;overflow:auto}
+.addDialog canvas{width:100%;height:auto;display:block;touch-action:none;border-radius:8px;background:#000}
+.addDialog select{width:100%;margin-top:8px;font:inherit;padding:10px;border-radius:8px;border:1px solid #c9d5df}
+.addPartBtn{margin:8px 0 0}

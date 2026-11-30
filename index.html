@@ -16,7 +16,7 @@
 <body>
 <header class="top">
   <div class="brand"><div class="logo">SF</div><div><b>설비 사진 분석기</b><small>SMART FACTORY EQUIPMENT AI</small></div></div>
-  <div class="build" id="buildTag">BUILD 0011</div>
+  <div class="build" id="buildTag">BUILD 0015</div>
 </header>
 <main>
   <section class="intro">
@@ -87,8 +87,9 @@
     </ul>
   </section>
 </main>
-<footer>무료 정적 웹앱 · 로컬 기록 저장 · <span id="versionText">v1.5.0</span></footer>
-<dialog id="bigDialog" class="bigDialog"><img id="bigImg" alt="분석 결과 크게 보기"><button type="button" id="bigClose" class="primary">닫기</button></dialog>
+<footer>무료 정적 웹앱 · 로컬 기록 저장 · <span id="versionText">v1.9.0</span></footer>
+<dialog id="addDialog" class="addDialog"><h2>부품 직접 추가</h2><p id="addHint" class="muted"></p><canvas id="addCanvas"></canvas><select id="addSel"></select><div class="actions"><button type="button" id="addCancel" class="secondary">취소</button><button type="button" id="addOk" class="primary">추가</button></div></dialog>
+<dialog id="bigDialog" class="bigDialog"><img id="bigImg" alt="분석 결과 크게 보기"><div class="bigBar"><button type="button" id="bigZoomOut" class="secondary">－</button><button type="button" id="bigZoomIn" class="secondary">＋</button><button type="button" id="bigClose" class="primary">닫기</button></div></dialog>
 <dialog id="guideDialog" class="guideDialog">
   <h2>명판 촬영 요령</h2>
   <svg viewBox="0 0 220 110" class="guideSvg" role="img" aria-label="명판을 화면 가득 정면에서 촬영하는 예시">
