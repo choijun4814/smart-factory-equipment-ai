@@ -1,9 +1,8 @@
 {
   "app": "Smart Factory Equipment AI",
-  "version": "1.0.2",
-  "build": "0003",
+  "version": "1.0.3",
+  "build": "0004",
   "date": "2026-11-30",
-  "time": "14:15",
-  "timezone": "Asia/Seoul",
-  "release": "빌드 표시 날짜 및 한국 시간 추가"
+  "time": "14:51",
+  "timezone": "Asia/Seoul"
 }
