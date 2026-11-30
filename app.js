@@ -1,9 +1,9 @@
 import { pipeline, env, AutoTokenizer, CLIPTextModelWithProjection, AutoProcessor, CLIPVisionModelWithProjection, RawImage } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2";
 import Tesseract from "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.esm.min.js";
 
-const BUILD = "0015";
-const VERSION = "1.9.0";
-const BUILD_STAMP = "2026-11-30 KST";
+const BUILD = "0017";
+const VERSION = "1.11.0";
+const BUILD_STAMP = "2026-11-30 16:13 KST";
 const MODEL_ID = "onnx-community/mobilenet_v2_0.35_96";
 const CLIP_MODEL_ID = "Xenova/clip-vit-base-patch32";
 const SETTINGS_KEY = "sfea_settings";
@@ -21,13 +21,13 @@ let busy = false;
 const qualityWarn = new Map();
 
 /* ---------- 설정 ---------- */
-const DEFAULTS = {model:"clip",customId:"",skipGuide:false,parts:true};
+const DEFAULTS = {model:"clip",customId:"",skipGuide:false,parts:true,focus:true};
 function loadSettings(){try{return {...DEFAULTS,...JSON.parse(localStorage.getItem(SETTINGS_KEY)||"{}")};}catch{return {...DEFAULTS};}}
 let settings = loadSettings();
 function setSetting(k,v){settings[k]=v;try{localStorage.setItem(SETTINGS_KEY,JSON.stringify(settings));}catch{}}
 
-$("buildTag").textContent = `BUILD ${BUILD} · ${BUILD_STAMP}`;
-$("versionText").textContent = `v${VERSION}`;
+$("buildTag").innerHTML = `BUILD ${BUILD}<br><small>${BUILD_STAMP}</small>`;
+$("versionText").textContent = `v${VERSION} · BUILD ${BUILD} · ${BUILD_STAMP}`;
 
 /* ---------- 유틸 ---------- */
 function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
@@ -187,7 +187,8 @@ function getDetector(){
 }
 async function detectBoxes(blob){
   const det=await getDetector();
-  const items=ALL.filter(l=>l.t==="p"||l.t==="w");
+  const FOCUS=new Set(["교반기 모터·감속기","FRP·약품 탱크 본체","정량(계량) 펌프","전동기 본체","압력계","게이트·글로브 밸브","볼 밸브","체크 밸브","스트레이너","배관","배관 플랜지 이음","유량계·계측기","레벨 게이지·사이트글라스","사다리·난간","안내·경고 표지","전선관·케이블 트레이","펌프 베이스·받침대","단자함","누유·누수 흔적","녹·부식"]);
+  const items=ALL.filter(l=>(l.t==="p"||l.t==="w")&&(settings.focus===false||FOCUS.has(l.ko)));
   const prompts=items.map(l=>l.en);
   const bmp=await createImageBitmap(blob);const W=bmp.width,H=bmp.height;bmp.close?.();
   const url=URL.createObjectURL(blob);
@@ -199,6 +200,8 @@ async function detectBoxes(blob){
     if(Math.max(xmin,ymin,xmax,ymax)>1.5){xmin/=W;xmax/=W;ymin/=H;ymax/=H;}
     const cl=v=>Math.min(1,Math.max(0,v));
     xmin=cl(xmin);xmax=cl(xmax);ymin=cl(ymin);ymax=cl(ymax);
+    const area=(xmax-xmin)*(ymax-ymin);
+    if(area>0.45||area<0.0004)return null; // 사진 전체를 덮는 박스·너무 작은 박스 제외
     return {label:it.ko,score:o.score,x:(xmin+xmax)/2,y:(ymin+ymax)/2,g:it.g,t:it.t,d:it.d,m:it.m,box:[xmin,ymin,xmax,ymax]};
   }).filter(Boolean);
 }
@@ -382,7 +385,7 @@ async function findParts(blob,classifier,top,index,total){
       const bx=await detectBoxes(blob);
       for(const b of bx){
         if(HIDDEN.has(b.label)&&b.score<0.3)continue;
-        if(b.score<0.1)continue;
+        if(b.score<0.12)continue;
         cands.push(b);
       }
       usedOwl=cands.length>0;
@@ -690,6 +693,8 @@ $("customModel").value=settings.customId;
 $("customModel").hidden=settings.model!=="custom";
 $("modelSelect").onchange=e=>{setSetting("model",e.target.value);$("customModel").hidden=e.target.value!=="custom";};
 $("customModel").onchange=e=>setSetting("customId",e.target.value.trim());
+$("focusToggle").checked=settings.focus!==false;
+$("focusToggle").onchange=e=>setSetting("focus",e.target.checked);
 $("partsToggle").checked=settings.parts;
 $("partsToggle").onchange=e=>setSetting("parts",e.target.checked);
 const guide=$("guideDialog");let guideThen=null;
