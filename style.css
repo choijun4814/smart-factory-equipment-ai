@@ -34,3 +34,12 @@ button{touch-action:manipulation}
 .partList{margin:8px 0 4px;padding-left:18px;font-size:12px;line-height:1.7}
 .diag{background:#f6f8fa;border-radius:8px;padding:10px;font-size:11px;white-space:pre-wrap;word-break:break-all;margin:10px 0 0}
 #installPanel .actions{margin-top:8px}
+
+.annot{cursor:zoom-in}
+.annotBar{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:6px 0 4px}
+.partList{list-style:none;padding:0;margin:0}
+.partList li{border-top:1px solid #edf0f3;padding:9px 0}
+.partList li p{margin:3px 0}
+.bigDialog{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;margin:0;padding:8px;border:0;background:#000;overflow:auto}
+.bigDialog img{width:100%;height:auto;display:block;margin-bottom:10px}
+.bigDialog::backdrop{background:#000}
