@@ -19,42 +19,73 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # ZIP이 언제 올라왔는지(커밋 시각) 확인하려면 전체 기록이 필요
       - name: Setup Pages
         uses: actions/configure-pages@v5
-      - name: Prepare site (ZIP 파일이 있으면 압축을 풀어 배포)
+      - name: Prepare site (ZIP 업로드 자동 인식 · 풀어서 배포)
         run: |
           mkdir _site
-          # 저장소 맨 위(루트)에 올린 .zip 중 이름순 마지막(가장 최신 BUILD) 파일을 사용
-          ZIP=$(ls -1 ./*.zip 2>/dev/null | sort -V | tail -n 1 || true)
+          # 저장소 맨 위 또는 upload/ 폴더의 .zip 중 '가장 나중에 올린' 파일을 사용(커밋 시각 기준, 같으면 이름순)
+          ZIP=""; BEST=0
+          for f in ./*.zip ./upload/*.zip; do
+            [ -f "$f" ] || continue
+            T=$(git log -1 --format=%ct -- "$f" 2>/dev/null || true); T=${T:-0}
+            echo "ZIP 후보: $f (올린 시각 $T)"
+            if [ "$T" -gt "$BEST" ] || { [ "$T" -eq "$BEST" ] && [[ "$f" > "$ZIP" ]]; }; then BEST=$T; ZIP=$f; fi
+          done
           if [ -n "$ZIP" ]; then
             echo "ZIP 배포: $ZIP"
             mkdir _unz
-            unzip -q -o "$ZIP" -d _unz
-            # ZIP 안에 폴더가 하나만 있으면 그 폴더 안쪽을 사이트 루트로 사용
+            unzip -q -o "$ZIP" -d _unz || { echo "::error::ZIP을 풀 수 없습니다. 파일이 손상되었는지 확인하세요: $ZIP"; exit 1; }
+            # ZIP 안에 폴더가 하나만 있으면(__MACOSX 제외) 그 폴더 안쪽을 사이트 루트로 사용
             SRC=_unz
-            if [ ! -f _unz/index.html ] && [ "$(ls -A1 _unz | wc -l)" = "1" ] && [ -d "_unz/$(ls -A1 _unz)" ]; then
-              SRC="_unz/$(ls -A1 _unz)"
+            if [ ! -f _unz/index.html ]; then
+              DIRS=$(find _unz -mindepth 1 -maxdepth 1 -type d ! -name '__MACOSX')
+              if [ "$(echo "$DIRS" | grep -c .)" = "1" ] && [ -f "$DIRS/index.html" ]; then SRC="$DIRS"; fi
             fi
             [ -f "$SRC/index.html" ] || { echo "::error::ZIP 안에 index.html이 없습니다"; exit 1; }
-            rsync -a --exclude='.git' --exclude='.github' --exclude='__MACOSX' --exclude='README.md' "$SRC"/ _site/
+            rsync -a --exclude='.git' --exclude='.github' --exclude='__MACOSX' --exclude='README.md' --exclude='*.zip' "$SRC"/ _site/
           else
             echo "ZIP 없음: 저장소 파일을 그대로 배포"
-            rsync -a --exclude='.git' --exclude='.github' --exclude='_site' --exclude='README.md' --exclude='*.zip' ./ _site/
+            rsync -a --exclude='.git' --exclude='.github' --exclude='_site' --exclude='README.md' --exclude='*.zip' --exclude='upload' ./ _site/
           fi
           ls -la _site
-      - name: Stamp build time (KST, 배포 시각 자동 기록)
+      - name: OCR 모델 내려받기 (PP-OCRv5 한국어 · 이미 있으면 건너뜀)
+        run: |
+          mkdir -p _site/models
+          B=https://huggingface.co/snowfluke/ppu-paddle-ocr-models/resolve/main
+          dl(){
+            if [ -s "_site/models/$2" ] && [ "$(stat -c%s "_site/models/$2")" -gt 1000000 ]; then echo "있음: $2"; return 0; fi
+            for i in 1 2 3; do
+              if curl -fsSL --retry 2 -o "_site/models/$2" "$B/$1" && [ "$(stat -c%s "_site/models/$2")" -gt 1000000 ]; then echo "받음: $2"; return 0; fi
+              sleep 5
+            done
+            rm -f "_site/models/$2"
+            echo "::warning::모델 다운로드 실패: $2 (앱이 실행 시 직접 받고, 안 되면 Tesseract로 동작)"
+          }
+          dl detection/PP-OCRv5_mobile_det_infer.onnx det.onnx
+          dl recognition/multi/korean/v5/korean_PP-OCRv5_mobile_rec_infer.onnx rec_korean.onnx
+          ls -la _site/models
+      - name: Stamp build time (KST, 배포 때마다 시각·배포번호 자동 기록)
         env:
           TZ: Asia/Seoul
+          RUN_NO: ${{ github.run_number }}
+          SHA: ${{ github.sha }}
         run: |
           STAMP=$(date '+%Y-%m-%d %H:%M')
-          echo "빌드 시각: $STAMP KST"
+          echo "빌드 시각: $STAMP KST (배포 #$RUN_NO)"
           sed -i "s/const BUILD_STAMP = \"[^\"]*\"/const BUILD_STAMP = \"$STAMP KST\"/" _site/app.js
           grep -n "const BUILD_STAMP" _site/app.js
+          # 서비스워커 파일이 배포마다 달라지도록 표시를 덧붙임 → 브라우저가 새 버전을 감지
+          echo "// deployed $STAMP KST #$RUN_NO" >> _site/sw.js
           STAMP="$STAMP" python3 - <<'PY'
           import json, os
           p = "_site/version.json"
           v = json.load(open(p, encoding="utf-8"))
           v["date"] = os.environ["STAMP"]
+          v["deploy"] = int(os.environ.get("RUN_NO") or 0)
+          v["sha"] = (os.environ.get("SHA") or "")[:7]
           json.dump(v, open(p, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
           PY
       - name: Upload website
